@@ -532,7 +532,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const g = plotGeom(ti, col, p ? p.span : 1);
     ctx.save();
     ctx.translate(g.cx, g.baseY);
-    paintCountdown(ctx, countdown(ms), g.h);
+    paintCountdown(ctx, countdown(ms), LAYOUT.plantH * 0.8, { level: p ? p.level : null });
     ctx.restore();
   }
 

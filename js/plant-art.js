@@ -358,22 +358,53 @@ export function paintProgressRing(ctx, h, progress) {
 // would make the mountainside a dashboard, which is the opposite of what the
 // farm is for — the ring says "everything is on its way", this says "and the
 // first one lands in 2:31".
-export function paintCountdown(ctx, text, h) {
-  const size = Math.round(h * 0.3);
+//
+// It sits ON that plot's progress ring — `h` is the ring's own budget, the
+// same number paintProgressRing is given — pinned to the top of the ring with
+// a little notch pointing into it, so it is unmistakably the ring's label. It
+// used to float over the plant's whole height budget, which for a tree or a
+// vine put a chip the size of a shelf sign over the terrace ABOVE, belonging
+// to nothing in particular. With `level`, the fruit that is coming rides at
+// its left: "this, in 23:26".
+export function paintCountdown(ctx, text, h, opts) {
+  const o = opts || {};
+  const size = Math.max(7, Math.round(h * 0.19));
+  const ringTop = -h * 0.5 - h * PLANT.ringR;
   ctx.save();
   ctx.font = `700 ${size}px system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const w = ctx.measureText(text).width + size * 0.9;
-  const boxH = size * 1.5;
-  const y = -h * 1.16;
-  ctx.globalAlpha = 0.82;
+  const icon = Number.isInteger(o.level) && o.level >= 1 && o.level <= MAX_LEVEL ? size * 0.55 : 0;
+  const tw = ctx.measureText(text).width;
+  const pad = size * 0.5;
+  const w = tw + pad * 2 + (icon ? icon * 2 + size * 0.25 : 0);
+  const boxH = size * 1.45;
+  const y = ringTop - boxH / 2 - size * 0.25;
+  ctx.globalAlpha = 0.9;
   ctx.fillStyle = FARM_PALETTE.chip;
   roundRect(ctx, -w / 2, y - boxH / 2, w, boxH, boxH / 2);
   ctx.fill();
+  // the notch, down onto the ring
+  ctx.beginPath();
+  ctx.moveTo(-size * 0.3, y + boxH / 2 - 0.5);
+  ctx.lineTo(size * 0.3, y + boxH / 2 - 0.5);
+  ctx.lineTo(0, ringTop + 0.5);
+  ctx.closePath();
+  ctx.fill();
   ctx.globalAlpha = 1;
+  // a hairline in the ring's own gold, so chip and ring read as one thing
+  ctx.strokeStyle = FARM_PALETTE.progressDone;
+  ctx.lineWidth = Math.max(0.6, size * 0.08);
+  roundRect(ctx, -w / 2, y - boxH / 2, w, boxH, boxH / 2);
+  ctx.stroke();
+  let tx = 0;
+  if (icon) {
+    const ix = -w / 2 + pad + icon;
+    fruitAt(ctx, o.level, ix, y, icon, 0, false, 0, 0);
+    tx = icon + size * 0.125;
+  }
   ctx.fillStyle = FARM_PALETTE.chipInk;
-  ctx.fillText(text, 0, y);
+  ctx.fillText(text, tx, y + size * 0.04);
   ctx.restore();
 }
 
