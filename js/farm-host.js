@@ -57,7 +57,7 @@ import {
 } from './economy.js';
 import {
   LAYOUT, groundYOf, groundYAt, tileGeom, plotGeom, tileAtPoint, forSaleBox,
-  maxScroll, scrollToTerrace, NOOKS, nookExists, nookGeom, nookAtPoint, streamCrossing,
+  maxScroll, scrollToTerrace, NOOKS, nookExists, nookGeom, nookAtPoint, streamCrossing, SHELF_H,
 } from './farm-layout.js';
 import {
   farmThemeOf, paintFarmSky, paintSky, paintRidges, paintHillside, paintStream, paintTerrace,
@@ -293,7 +293,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       const moisture = p ? moistureFor(terrace, ti, p.col, p.span) : moistureAt(terrace, ti, col);
       const ground = terrace.ground[col];
       ctx.save();
-      ctx.translate(cx, groundYAt(ti, cx));
+      ctx.translate(cx, groundYAt(ti, cx) - LAYOUT.setback);
       // the soil lies along the hill; the plants on it stand upright
       ctx.save();
       ctx.rotate(Math.atan2(groundYAt(ti, cx + w / 2) - groundYAt(ti, cx - w / 2), w));
@@ -320,7 +320,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   function drawChannel(terrace, ti, tMs, motion) {
     const th = farmThemeOf(getSettings());
     const { lo, hi } = streamCrossing(ti);
-    const back = -LAYOUT.soilH - 2.5;
+    const back = -SHELF_H - 1.5;                    // the back edge of the shelf's earth
     const runs = [];
     const first = tileGeom(ti, 0), last = tileGeom(ti, COLS - 1);
     const trace = (a, b) => {
@@ -350,7 +350,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const n = nookGeom(ti, k);
     const isMoving = moving && moving.nook && moving.ti === ti && moving.k === k;
     ctx.save();
-    ctx.translate(n.cx, n.groundY - LAYOUT.soilH * 0.55);
+    ctx.translate(n.cx, n.baseY - LAYOUT.soilH * 0.55);
     if (isMoving) ctx.globalAlpha = 0.45 + 0.25 * Math.sin(tMs / 180);
     paintStructure(ctx, kind, LAYOUT.nookW, 48, { tMs, motion, seed: seedOf(ti, k) + 3 });
     ctx.restore();
@@ -365,7 +365,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const g = plotGeom(ti, plot.col, plot.span);
     const isMoving = moving && !moving.nook && !moving.kit && moving.ti === ti && moving.col === plot.col;
     ctx.save();
-    ctx.translate(g.cx, g.groundY);
+    ctx.translate(g.cx, g.baseY);
     if (isMoving) ctx.globalAlpha = 0.45 + 0.25 * Math.sin(tMs / 180);
     const ripe = isRipe(plot);
     // the ring is a glance-at gauge: one size for every plot, however tall
@@ -396,7 +396,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
           const n = nookGeom(ti, k);
           const reach = (plotAt(c.farm, ti, k) ? 1 : 0) + (plotAt(c.farm, ti, k + 1) ? 1 : 0);
           ctx.save();
-          ctx.translate(n.cx, n.groundY - LAYOUT.soilH * 0.5);
+          ctx.translate(n.cx, n.baseY - LAYOUT.soilH * 0.5);
           paintNookTarget(ctx, 7, reach, tMs, motion);
           ctx.restore();
         }
@@ -422,7 +422,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const p = plotAt(c.farm, ti, col);
     const g = plotGeom(ti, col, p ? p.span : 1);
     ctx.save();
-    ctx.translate(g.cx, g.groundY);
+    ctx.translate(g.cx, g.baseY);
     paintCountdown(ctx, countdown(ms), g.h);
     ctx.restore();
   }
@@ -479,7 +479,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       const a = -Math.PI * (0.15 + 0.7 * (i / 11));
       const sp = 26 + (i * 37 % 19);
       fx.droplets.push({
-        x: t.cx + (i % 5 - 2) * 3, y: t.groundY - LAYOUT.soilH,
+        x: t.cx + (i % 5 - 2) * 3, y: t.baseY - LAYOUT.soilH,
         vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
         r: 0.9 + (i % 3) * 0.45,
         color: colors[i % 3],
@@ -498,7 +498,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     for (let i = 0; i < 10; i++) {
       const u = i / 10;
       fx.droplets.push({
-        x: g.cx - g.w * 0.34, y: g.groundY - LAYOUT.plantH * 0.95,
+        x: g.cx - g.w * 0.34, y: g.baseY - LAYOUT.plantH * 0.95,
         vx: 40 + u * 26, vy: -30 + u * 20,
         r: 1.1 + (i % 3) * 0.5,
         color: i % 3 === 0 ? th.shimmer : th.stream,
@@ -510,7 +510,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   function float(ti, col, span, text, color, dy = 0) {
     const g = plotGeom(ti, col, span);
     fx.floats.push({
-      x: g.cx, y: g.groundY - g.h * 0.8 - dy, t0: performance.now(), life: FX.floatMs * 1.3,
+      x: g.cx, y: g.baseY - g.h * 0.8 - dy, t0: performance.now(), life: FX.floatMs * 1.3,
       text, scale: 1.05, color: color || null,
     });
   }
@@ -570,7 +570,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
         const half = (g.w + LAYOUT.tileGap * 0.5) / 2;
         if (x < g.cx - half || x > g.cx + half) continue;
         const stage = stageOf({ kind: plot.kind, progress: progressOf(plot), mature: plot.mature, ripe: isRipe(plot) });
-        const top = g.groundY - g.h * (STAGE_REACH[stage] ?? 1.05);
+        const top = g.baseY - g.h * (STAGE_REACH[stage] ?? 1.05);
         if (y >= top && y <= g.groundY + LAYOUT.wallH * 0.5) return { ti, col: plot.col };
       }
     }

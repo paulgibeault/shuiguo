@@ -20,6 +20,12 @@ export const LAYOUT = {
   bandH: 112,           // ground line to ground line, one terrace to the next (on average)
   wallH: 22,            // the stone retaining wall under each shelf
   soilH: 10,            // the lip of turned earth along the shelf
+  // How far back from the wall's edge the beds stand. A bed right on the
+  // ground line sits ON the wall — its front face over the top course of
+  // stones — so the row is set back into the shelf, with a strip of earth and
+  // the grassy lip between it and the drop. The shelf's earth is this much
+  // deeper to carry it (SHELF_H).
+  setback: 10,
   // Nominal shelf extent — the envelope every shelf fits inside. No shelf is
   // actually cut to it: each one starts where the stream's bank happens to be
   // at its height and runs out into the hillside at its own length
@@ -53,6 +59,10 @@ export const LAYOUT = {
   signW: 96, signH: 54,
   markerW: 58, markerH: 16, markerInset: 8,
 };
+
+// The depth of a shelf's earth, front edge to back: the bed's own strip plus
+// the setback in front of it. What stands behind the shelf stands behind this.
+export const SHELF_H = LAYOUT.soilH + LAYOUT.setback;
 
 export function worldHeight() {
   return LAYOUT.skyH + (MAX_TERRACES - 1) * LAYOUT.bandH + LAYOUT.footH;
@@ -247,18 +257,22 @@ export function nookGeom(ti, k) {
   const a = tileGeom(ti, k);
   const b = tileGeom(ti, k + 1);
   const cx = (a.x + a.w + b.x) / 2;
-  return { cx, w: b.x - (a.x + a.w), groundY: groundYAt(ti, cx) };
+  const groundY = groundYAt(ti, cx);
+  return { cx, w: b.x - (a.x + a.w), groundY, baseY: groundY - LAYOUT.setback };
 }
 
-// One tile of ground: { x, cx, w, groundY } — x is its left edge, and groundY
-// is where the shelf's real ground line passes under its middle.
+// One tile of ground: { x, cx, w, groundY, baseY } — x is its left edge,
+// groundY is where the shelf's real ground line (the top of the wall) passes
+// under its middle, and baseY is where the bed on it stands: set back from
+// the wall's edge by LAYOUT.setback.
 export function tileGeom(ti, col) {
   const w = LAYOUT.tileW;
   const row = rowOf(ti);
   const x = col < row.near
     ? row.nearX + col * (w + LAYOUT.tileGap)
     : row.farX + (col - row.near) * (w + LAYOUT.tileGap);
-  return { x, cx: x + w / 2, w, groundY: groundYAt(ti, x + w / 2) };
+  const groundY = groundYAt(ti, x + w / 2);
+  return { x, cx: x + w / 2, w, groundY, baseY: groundY - LAYOUT.setback };
 }
 
 // Where a thing `span` tiles wide standing at `col` sits, and how tall it may
@@ -269,11 +283,13 @@ export function plotGeom(ti, col, span = 1) {
   const last = tileGeom(ti, col + span - 1);
   const w = last.x + last.w - first.x;
   const cx = first.x + w / 2;
+  const groundY = groundYAt(ti, cx);
   return {
     x: first.x,
     cx,
     w,
-    groundY: groundYAt(ti, cx),
+    groundY,
+    baseY: groundY - LAYOUT.setback,
     h: span > 1 ? LAYOUT.treeH : LAYOUT.plantH,
   };
 }
@@ -327,7 +343,7 @@ export function forSaleBox(i) {
   const cx = t.left + t.width / 2;
   return {
     x: cx - LAYOUT.signW / 2,
-    y: groundYAt(i, cx) - LAYOUT.signH - LAYOUT.soilH - 14,
+    y: groundYAt(i, cx) - LAYOUT.signH - SHELF_H - 14,
     w: LAYOUT.signW,
     h: LAYOUT.signH,
   };
@@ -339,7 +355,7 @@ export function terracePriceBox(i) {
   const x = Math.min(t.right, LAYOUT.width) - LAYOUT.markerW - LAYOUT.markerInset;
   return {
     x,
-    y: groundYAt(i, x + LAYOUT.markerW / 2) - LAYOUT.markerH - LAYOUT.soilH - 4,
+    y: groundYAt(i, x + LAYOUT.markerW / 2) - LAYOUT.markerH - SHELF_H - 4,
     w: LAYOUT.markerW,
     h: LAYOUT.markerH,
   };

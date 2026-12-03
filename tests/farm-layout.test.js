@@ -128,7 +128,7 @@ test('shelves follow the hill: they bow, and no two are cut the same', () => {
     if (ti + 1 < MAX_TERRACES) {
       for (let x = 0; x <= LAYOUT.width; x += 4) {
         const gap = groundYAt(ti, x) - groundYAt(ti + 1, x);
-        assert.ok(gap >= LAYOUT.plantH + LAYOUT.wallH, `terraces ${ti + 1}/${ti + 2} pinch to ${gap.toFixed(1)} at x=${x}`);
+        assert.ok(gap >= LAYOUT.plantH + LAYOUT.wallH + LAYOUT.setback, `terraces ${ti + 1}/${ti + 2} pinch to ${gap.toFixed(1)} at x=${x}`);
       }
     }
     shapes.add(ys.map((d) => d.toFixed(1)).join() + tileGeom(ti, 0).x.toFixed(1));

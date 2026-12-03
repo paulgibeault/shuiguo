@@ -27,7 +27,7 @@
 import { MAX_TERRACES } from './constants.js';
 import {
   LAYOUT, worldHeight, groundYOf, groundYAt, tileGeom, streamCrossing, tilesBeforeStream,
-  streamXAt, streamRightAt, streamCenterAt, streamWAt, forSaleBox, terracePriceBox,
+  streamXAt, streamRightAt, streamCenterAt, streamWAt, forSaleBox, terracePriceBox, SHELF_H,
 } from './farm-layout.js';
 import { altitudeOf } from './terrain.js';
 
@@ -252,7 +252,7 @@ function sample(i, from, to) {
 // the run over the shelf and the fall down the wall face; and the plunge pool
 // the fall lands in, on the slope below.
 function crossingOf(i, c) {
-  const gy = c.y, top = gy - LAYOUT.soilH - 6, foot = gy + LAYOUT.wallH;   // even steps from top land on gy
+  const gy = c.y, top = gy - SHELF_H - 6, foot = gy + LAYOUT.wallH;   // even steps from top land on gy
   const banks = [];
   for (let y = top; y <= foot + 2.01; y += 2) banks.push({ y, l: streamXAt(y), r: streamRightAt(y) });
   const at = (y) => banks.reduce((b, p) => (Math.abs(p.y - y) < Math.abs(b.y - y) ? p : b));
@@ -331,7 +331,7 @@ const SHELVES = Array.from({ length: MAX_TERRACES }, (_, i) => {
   const rndO = lcg(4400 + i * 31);
   // — across the whole shelf, but never standing in the water
   const a = 0, span = W;
-  const at = (x, dy) => groundYAt(i, x) - LAYOUT.soilH - dy;
+  const at = (x, dy) => groundYAt(i, x) - SHELF_H - dy;
   const blades = Array.from({ length: 52 }, () => {
     const x = a + rndO() * span;
     return { x, y: at(x, 0), h: 8 + rndO() * 16, lean: (rndO() - 0.5) * 9, tall: rndO() < 0.45 };
@@ -815,7 +815,7 @@ function paintWallShadow(ctx, shade, sh) {
 }
 
 function paintFraming(ctx, th, f, i) {
-  const foot = groundYAt(i, f.kind === 'tree' ? f.x : f.culms[0].x) - LAYOUT.soilH;
+  const foot = groundYAt(i, f.kind === 'tree' ? f.x : f.culms[0].x) - SHELF_H;
   if (f.kind === 'bamboo') {
     ctx.strokeStyle = th.bamboo;
     ctx.lineWidth = 2.4;
@@ -1008,7 +1008,10 @@ export function paintStream(ctx, th, tMs, motion, view) {
  */
 export function paintTerrace(ctx, th, i, owned, opts) {
   const sh = SHELVES[i] || SHELVES[0];
-  const { soilH } = LAYOUT;
+  // The shelf's earth is the bed strip plus the setback in front of it
+  // (js/farm-layout.js): everything that runs along the BACK of the shelf is
+  // measured from this.
+  const soilH = SHELF_H;
 
   // the wall: mortar in the shape of the shelf, then stones laid along the
   // contour inside it — clipped, so the courses follow the wall's own outline
@@ -1518,7 +1521,7 @@ export function paintForSale(ctx, th, i, price, tMs, motion, note) {
   const box = forSaleBox(i);
   const { signW, signH } = LAYOUT;
   const cx = box.x + signW / 2;
-  const footY = groundYAt(i, cx) - LAYOUT.soilH / 2;   // where the posts meet the earth
+  const footY = groundYAt(i, cx) - SHELF_H / 2;   // where the posts meet the earth
 
   ctx.save();
   ctx.translate(cx, footY);
@@ -1613,7 +1616,7 @@ export function paintTerracePrice(ctx, th, i, price) {
 export function altitudeMarkerBox(i) {
   // at the left edge of the shelf, clear of the water if the stream is near
   const x = Math.max(1, Math.min(4, streamCrossing(i).lo - 17));
-  return { x, y: groundYAt(i, x + 5.5) - LAYOUT.soilH - 34, w: 11, h: 26 };
+  return { x, y: groundYAt(i, x + 5.5) - SHELF_H - 34, w: 11, h: 26 };
 }
 
 export function paintAltitudeMarkers(ctx, th) {
