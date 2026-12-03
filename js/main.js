@@ -877,6 +877,18 @@ function applyResize() {
   else if (router.is('market')) marketLoop.kick();
 }
 window.addEventListener('resize', applyResize);
+// …and whenever the canvas's own box changes without the window doing so: a
+// strip of HUD appearing over it, a launcher bar, a font-scale change. A canvas
+// sized for a box it is no longer in is stretched to fit by the browser, and
+// what the player taps stops being what they see. One resize per frame at most.
+if (typeof ResizeObserver === 'function') {
+  let queued = false;
+  new ResizeObserver(() => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; applyResize(); });
+  }).observe(canvas);
+}
 
 function drawIdle() { R.draw(g, settings, performance.now(), fx); }
 

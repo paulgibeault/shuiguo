@@ -183,19 +183,27 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   // Screen → world, at the camera's current resting place (taps land the
   // camera first, so a tap during a move hits what the player sees when it
   // stops).
+  //
+  // Each axis uses its OWN backing-to-CSS ratio. They are equal when the canvas
+  // was sized for the box it is in — but if the box changed since (the rank
+  // strip appearing above it, a sheet, the launcher's chrome), the browser
+  // stretches the old backing store to fit, and a single ratio taken off the
+  // width put every tap low by a distance that grew down the screen: a tap on
+  // the cart at the foot of the mountain landed on the tree a shelf above it.
   function toWorld(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
-    const dpr = canvas.width / (rect.width || 1);
+    const rx = canvas.width / (rect.width || 1);
+    const ry = canvas.height / (rect.height || 1);
     return {
-      x: ((clientX - rect.left) * dpr - offX) / scale,
-      y: ((clientY - rect.top) * dpr) / scale + scrollY,
+      x: ((clientX - rect.left) * rx - offX) / scale,
+      y: ((clientY - rect.top) * ry) / scale + scrollY,
     };
   }
 
   function cssToWorld(px) {
     const rect = canvas.getBoundingClientRect();
-    const dpr = canvas.width / (rect.width || 1);
-    return (px * dpr) / scale;
+    const ry = canvas.height / (rect.height || 1);
+    return (px * ry) / scale;
   }
 
   // ── drawing ────────────────────────────────────────────────────────────
@@ -742,7 +750,13 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   }
 
   function tapCart(c) {
-    if (canGoToMarket(c) && onGoToMarket) { onGoToMarket(); return; }
+    if (canGoToMarket(c)) {
+      // the Market button's own handler if the host was given it; otherwise
+      // press the button — a loaded cart must never claim to be empty
+      if (onGoToMarket) onGoToMarket();
+      else if (typeof $('to-market').click === 'function') $('to-market').click();
+      return;
+    }
     sfx('menu-click');
     const b = cartBox();
     fx.floats.push({
@@ -1772,8 +1786,10 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       // A soft chime, once, for walking in on something ready to pick.
       if (eachPlot(c.farm).some(({ plot }) => isRipe(plot))) sfx('ripe-chime');
     }
-    resize();
+    // The HUD first — the rank strip showing or not changes how much screen
+    // the canvas gets — and only then measure the canvas for it.
     refresh();
+    resize();
     loop.start();
   }
 
