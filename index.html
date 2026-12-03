@@ -29,7 +29,10 @@
          inside the stage). What is coming and what is left used to be identical
          rows of tiny fruit stacked one above the other, with nothing on screen
          to say which was which. -->
-    <header id="hud" class="board-hud" hidden>
+    <header id="hud" class="board-hud street" hidden>
+      <!-- The market street the stall stands on, painted behind the fascia
+           (js/street-art.js): the numbers and the queue sit IN the market. -->
+      <canvas id="street" class="hud-street" aria-hidden="true"></canvas>
       <div class="hud-bar">
         <div class="stat"><span class="label">Score</span><span id="score" class="value">0</span></div>
         <div class="stat"><span class="label">Best</span><span id="best" class="value">0</span></div>
@@ -66,12 +69,23 @@
       </button>
     </header>
 
-    <header id="market-hud" class="board-hud" hidden>
+    <header id="market-hud" class="board-hud street" hidden>
+      <canvas id="m-street" class="hud-street" aria-hidden="true"></canvas>
       <div class="hud-bar">
         <!-- 元, not Score: during a campaign run the number IS the money, at one
              point to the 元 (js/economy.js). Free play's HUD keeps saying Score —
-             that score is arcade pride and never buys anything. -->
-        <div class="stat"><span class="label">Earned 元</span><span id="m-score" class="value">0</span></div>
+             that score is arcade pride and never buys anything. The dish is the
+             till: coins fly into it from every merge. -->
+        <div class="stat till">
+          <canvas id="m-dish" class="dish" aria-hidden="true"></canvas>
+          <span class="till-text">
+            <span class="label">Earned 元</span><span id="m-score" class="value">0</span>
+            <span id="m-best" class="till-best"></span>
+          </span>
+        </div>
+        <!-- Today's prices: what making each fruit fetches, chalked up on the
+             stall's board, the next one worth making lit. -->
+        <div id="m-prices" class="price-board" role="list" aria-label="What a merge fetches today"></div>
       </div>
       <div class="rail">
         <span class="rail-label">Next <i>下一个</i></span>

@@ -141,6 +141,110 @@ body {
 }
 .value { font-size: 1.45rem; line-height: 1.1; font-weight: 700; font-variant-numeric: tabular-nums; }
 
+/* ── the street (both boards) ────────────────────────────────────────────
+ * The fascia is no longer a lid of timber over the stall: it is the market
+ * street the stall stands on, painted on a canvas behind everything in the
+ * header (js/street-art.js). What sits on it sits on things in the street —
+ * the takings on a wooden plaque, the prices on the stall's chalkboard, the
+ * queue on a plank shelf — so each stays legible over the picture without the
+ * header going back to being a box. */
+.board-hud.street {
+  background: none;
+  overflow: hidden;
+  min-height: 9rem;
+  justify-content: space-between;
+  padding-top: max(0.55rem, env(safe-area-inset-top));
+  padding-bottom: 0.5rem;
+  gap: 0.45rem;
+}
+.hud-street {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+  pointer-events: none;
+}
+.street .hud-bar { align-items: stretch; }
+/* the plaques the numbers are written on */
+.street .stat {
+  padding: 0.2rem 0.55rem 0.25rem;
+  border-radius: 0.55rem;
+  background: color-mix(in srgb, var(--paper) 84%, transparent);
+  border: 1.5px solid color-mix(in srgb, var(--wood-edge) 70%, transparent);
+  box-shadow: 0 2px 0 var(--shadow);
+}
+.street .hud-bar .stat:nth-child(2) { opacity: 0.9; }
+.till { flex-direction: row !important; align-items: center !important; gap: 0.4rem; }
+.till-text { display: flex; flex-direction: column; }
+.till-best { font-size: 0.58rem; opacity: 0.65; font-variant-numeric: tabular-nums; min-height: 0.7rem; }
+.dish { width: 2.4rem; height: 2.4rem; flex: none; }
+.dish.clink { animation: dish-clink 0.32s ease-out; }
+@keyframes dish-clink { 30% { transform: translateY(2px) scale(1.06, 0.94); } }
+
+/* the stall's chalkboard, hung on two cords */
+.price-board {
+  position: relative;
+  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.25rem 0.5rem 0.3rem;
+  border-radius: 0.35rem;
+  background: #2f4538;
+  border: 3px solid #8a6742;
+  box-shadow: 0 2px 0 var(--shadow), inset 0 0 8px rgba(0, 0, 0, 0.35);
+  color: #f1eedf;
+  font-family: "Chalkboard SE", "Comic Sans MS", system-ui, sans-serif;
+}
+.price-board[hidden] { display: none; }
+.price-board::before, .price-board::after {
+  content: '';
+  position: absolute;
+  top: -1.2rem;
+  width: 1px;
+  height: 1.1rem;
+  background: color-mix(in srgb, var(--wood-edge) 80%, transparent);
+}
+.price-board::before { left: 18%; }
+.price-board::after { right: 18%; }
+.price-head { font-size: 0.55rem; letter-spacing: 0.08em; opacity: 0.7; text-transform: uppercase; }
+.price-list { display: flex; gap: 0.45rem; }
+.price { display: flex; align-items: center; gap: 0.1rem; font-size: 0.72rem; font-variant-numeric: tabular-nums; opacity: 0.62; }
+.price canvas { width: 1.15rem; height: 1.15rem; }
+/* the next fruit worth making, ringed in chalk */
+.price.next { opacity: 1; font-weight: 700; color: #ffe39a; }
+.price.next canvas { outline: 1.5px dashed rgba(255, 227, 154, 0.8); outline-offset: 1px; border-radius: 50%; }
+
+/* the queue on a plank shelf over the street */
+.street .rail {
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(180deg, transparent 70%, color-mix(in srgb, var(--wood-hi) 45%, transparent));
+  border-bottom: 5px solid var(--wood-edge);
+  box-shadow: 0 3px 0 var(--shadow);
+  padding: 0.15rem 0.4rem 0.1rem;
+}
+.street .rail-label, .street .next-name {
+  padding: 0.05rem 0.35rem;
+  border-radius: 0.4rem;
+  background: color-mix(in srgb, var(--paper) 80%, transparent);
+  opacity: 0.95;
+}
+
+/* a coin, in flight from a merge to the till */
+.coin-fly {
+  position: fixed;
+  z-index: 30;
+  width: 0.8rem;
+  height: 0.8rem;
+  margin: -0.4rem 0 0 -0.4rem;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #fff2b0, #f0c24a 55%, #b8862a);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
 /* ── the rail: what is coming ────────────────────────────────────────────
  * One line across the whole width of the fascia: the caption, then the five
  * fruit the crate will hand you, head first and fading behind it, so "sooner"
