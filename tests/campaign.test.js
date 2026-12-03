@@ -522,6 +522,22 @@ test('xp and the kit ride in the save, and a hostile kit is not believed', () =>
   assert.ok(junk.xp >= 0);
 });
 
+// Structures moved off the tiles and into the nooks between them. A shelf from
+// before that with more of them than it has nooks hands the extras back to
+// the drawer — a bought beehive is never simply gone.
+test('a structure an older farm has no nook for goes back in the drawer', () => {
+  const c = openCampaign();
+  const s = serialize(c);
+  s.farm = { v: 2, irrigation: false, terraces: [{ plots: [0, 1, 2, 3, 4, 5].map((col) => ({ col, kind: 'beehive' })) }] };
+  s.kit = { beehive: 1 };
+  const back = restore(JSON.parse(JSON.stringify(s)));
+  const standing = back.farm.terraces[0].nooks.filter(Boolean).length;
+  assert.ok(standing >= 4);
+  assert.equal(standing + kitCount(back, 'beehive'), 7);
+  assert.equal(back.farm.displaced, undefined, 'the handover leaked into the farm');
+  assert.equal(serialize(back).farm.v, 3);
+});
+
 // A player from before ranks existed already owns terraces, sprinklers and
 // maybe the irrigation; they are carried up to the rank that farm proves, so
 // nobody is told they are too green for ground they already farm.

@@ -83,7 +83,7 @@ export function xpForRank(rank) {
 }
 
 // Everything rank `rank` opens, as display rows: { type, key, name, hanzi }.
-// `type` is 'seed' | 'terrace' | 'structure' | 'sprinkler' | 'irrigation'.
+// `type` is 'seed' | 'terrace' | 'structure' | 'channel' | 'sprinkler' | 'irrigation'.
 export function unlocksAt(rank) {
   const out = [];
   FARM.forEach((row, i) => {
@@ -95,6 +95,7 @@ export function unlocksAt(rank) {
   for (const [kind, s] of Object.entries(STRUCTURES)) {
     if (s.rank === rank) out.push({ type: 'structure', key: kind, name: s.name, hanzi: s.hanzi });
   }
+  if (TUNING.channelRank === rank) out.push({ type: 'channel', key: 'channel', name: 'Channels', hanzi: '水渠' });
   if (TUNING.sprinklerRank === rank) out.push({ type: 'sprinkler', key: 'sprinkler', name: 'Sprinklers', hanzi: '洒水器' });
   if (TUNING.irrigationRank === rank) out.push({ type: 'irrigation', key: 'irrigation', name: 'Stream irrigation', hanzi: '灌溉' });
   return out;
@@ -117,5 +118,6 @@ export function rankForStructure(kind) {
 export function rankForEquipment(what) {
   if (what === 'sprinkler') return TUNING.sprinklerRank;
   if (what === 'irrigation') return TUNING.irrigationRank;
+  if (what === 'channel') return TUNING.channelRank;
   return 1;
 }

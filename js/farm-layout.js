@@ -26,8 +26,14 @@ export const LAYOUT = {
   // (terraceGeom), so the mountain does not read as ten copies of one strip.
   left: 40,
   right: 356,
-  tileW: 42,            // every tile the same width, so a thumb always fits …
-  tileGap: 4,           // … and the ROW of them drifts a little shelf to shelf
+  tileW: 36,            // every tile the same width, so a thumb always fits …
+  // … and between each two of them a NOOK: a strip of shelf too narrow to
+  // plant, wide enough for a beehive, a compost bin or a little pool. Things
+  // that are not plants stand in the nooks, so they never cost a planting
+  // tile, and they help the plants on either side of them.
+  tileGap: 12,
+  nookW: 26,            // how wide a nook's occupant may be drawn — it leans in behind its neighbours
+  nookTap: 7,           // a tap this close to an occupied nook's middle is for what stands in it
   shelfPad: 6,          // shelf earth either side of the row, at the least
   // The hill's own shape (see groundYAt): a valley that carries the stream,
   // and a spur of ridge to its right.
@@ -221,6 +227,29 @@ export function terraceGeom(i) {
 
 export function tileW() { return LAYOUT.tileW; }
 
+// ── the nooks ──────────────────────────────────────────────────────────────
+//
+// Nook k lies between tile k and tile k+1 of the same terrace, so a terrace of
+// N tiles has N−1 of them — less the one the stream runs through, if the row
+// parts around the water there. A nook that would sit in the stream does not
+// exist.
+export const NOOKS = LAYOUT.cols - 1;
+
+export function nookExists(ti, k) {
+  if (!Number.isInteger(k) || k < 0 || k >= NOOKS) return false;
+  const near = rowOf(ti).near;
+  return !(near > 0 && k === near - 1);
+}
+
+// Where nook k of terrace ti is: { cx, groundY } — the middle of the strip
+// between its two tiles, on the shelf's real ground line.
+export function nookGeom(ti, k) {
+  const a = tileGeom(ti, k);
+  const b = tileGeom(ti, k + 1);
+  const cx = (a.x + a.w + b.x) / 2;
+  return { cx, w: b.x - (a.x + a.w), groundY: groundYAt(ti, cx) };
+}
+
 // One tile of ground: { x, cx, w, groundY } — x is its left edge, and groundY
 // is where the shelf's real ground line passes under its middle.
 export function tileGeom(ti, col) {
@@ -265,6 +294,29 @@ export function tileAtPoint(x, y, terraceCount) {
       if (x >= t.x - tileGap / 2 && x <= t.x + t.w + tileGap / 2) return { ti, col };
     }
     return null;
+  }
+  return null;
+}
+
+// Which nook a tap at world (x, y) is meant for, among the first
+// `terraceCount` terraces: the nearest one on the shelf the tap landed on, if
+// its middle is within `slack` world units. Placing something is the generous
+// case (a wide slack, since only nooks are targets then); tapping a beehive
+// that is already standing is the tight one, so the plants beside it keep
+// their own taps.
+export function nookAtPoint(x, y, terraceCount, slack) {
+  const { bandH, wallH } = LAYOUT;
+  for (let ti = 0; ti < Math.min(terraceCount, MAX_TERRACES); ti++) {
+    const g = groundYAt(ti, x);
+    const above = ti + 1 < MAX_TERRACES ? groundYAt(ti + 1, x) : g - bandH;
+    if (y > g + wallH || y <= above + wallH) continue;
+    let best = null;
+    for (let k = 0; k < NOOKS; k++) {
+      if (!nookExists(ti, k)) continue;
+      const d = Math.abs(nookGeom(ti, k).cx - x);
+      if (d <= slack && (!best || d < best.d)) best = { ti, k, d };
+    }
+    return best ? { ti: best.ti, k: best.k } : null;
   }
   return null;
 }

@@ -13,11 +13,14 @@ import {
   makeFarm, makeStarterFarm, evaluateFarm, evaluatePlot, plotAt, eachPlot, bareTiles,
   canPlace, anchorFor, plant, placeStructure, water, needsWater, harvest, fertilize, dig, move,
   addTerrace, nextTerraceIndex, installSprinkler, installIrrigation, speedOf,
+  structureAt, canPlaceInNook, takeStructure, moveStructure,
+  workGround, needsWork, tilesNeedingWork, groundAt, rockAt, isSowable, GROUND, TILLED, WILD,
+  installChannel, setChannel,
   isRipe, isPlant, stageMsOf, progressOf, msUntilRipe, msUntilRipeAt, msUntilNextRipe, soonestRipening, ripeCount,
   serialize, restore,
 } from '../js/farm.js';
-import { fitOf, baseMoistureOf } from '../js/terrain.js';
-import { streamCrossing, tileGeom } from '../js/farm-layout.js';
+import { fitOf, baseMoistureOf, moistureAt } from '../js/terrain.js';
+import { streamCrossing, tileGeom, tilesBeforeStream, nookExists, NOOKS } from '../js/farm-layout.js';
 import {
   TUNING, MAX_TERRACES, MAX_LEVEL, farmOf, growthOf, cycleOf, yieldOf, spanOf, STRUCTURE_KINDS,
 } from '../js/constants.js';
@@ -29,6 +32,15 @@ const DAY = 24 * HOUR;
 const COLS = TUNING.tilesPerTerrace;
 
 const CHERRY = 1, STRAWBERRY = 2, GRAPE = 3, APPLE = 6, PINEAPPLE = 9, WATERMELON = 11;
+
+// Buy the next terrace and work every tile of it to tilled, the way a player
+// would: three jobs a tile.
+function addTilledTerrace(farm, t = T0) {
+  assert.ok(addTerrace(farm, t));
+  const ti = farm.terraces.length - 1;
+  for (let col = 0; col < COLS; col++) while (needsWork(farm, ti, col)) workGround(farm, ti, col, t);
+  return ti;
+}
 
 // A farm with `level` planted at (0, col), watered, at T0.
 function planted(level, col = 0) {
@@ -121,21 +133,61 @@ test('occupied ground, ground off the shelf and nonsense seeds are refused with 
   }
 });
 
-test('ponds, hives and compost stand on one tile, and are never crops', () => {
+// The nook that exists on terrace 0, k-th of them (the stream may take one).
+function nooksOf(ti) { return [...Array(NOOKS).keys()].filter((k) => nookExists(ti, k)); }
+
+test('ponds, hives and compost stand in the nooks between tiles, and take no tile at all', () => {
   const farm = makeFarm();
+  const ks = nooksOf(0);
   STRUCTURE_KINDS.forEach((kind, i) => {
-    assert.ok(placeStructure(farm, 0, i, kind, T0), kind);
-    const p = plotAt(farm, 0, i);
-    assert.equal(p.kind, kind);
-    assert.ok(!isPlant(p));
-    assert.ok(!isRipe(p));
-    assert.ok(!water(farm, 0, i, T0), `watered a ${kind}`);
-    assert.equal(harvest(farm, 0, i, T0), null, `harvested a ${kind}`);
-    assert.equal(msUntilRipe(p, T0, true), null);
+    assert.ok(placeStructure(farm, 0, ks[i], kind, T0), kind);
+    assert.equal(structureAt(farm, 0, ks[i]), kind);
   });
-  assert.ok(!placeStructure(farm, 0, 0, 'pond', T0), 'two things on one tile');
-  assert.ok(!placeStructure(farm, 0, 4, 'windmill', T0), 'placed a structure nobody sells');
+  // every tile is still free to plant
+  for (let col = 0; col < COLS; col++) assert.equal(plotAt(farm, 0, col), null);
+  for (let col = 0; col < COLS; col++) assert.ok(plant(farm, 0, col, STRAWBERRY, T0), `tile ${col}`);
+  assert.ok(!placeStructure(farm, 0, ks[0], 'pond', T0), 'two things in one nook');
+  assert.ok(!placeStructure(farm, 0, ks[3], 'windmill', T0), 'placed a structure nobody sells');
   assert.ok(!plant(farm, 0, 4, 'pond', T0), 'planted a structure as a seed');
+  assert.ok(!placeStructure(farm, 0, NOOKS, 'pond', T0), 'a nook off the end of the shelf');
+});
+
+test('there is no nook in the stream', () => {
+  for (let ti = 0; ti < MAX_TERRACES; ti++) {
+    const near = tilesBeforeStream(ti);
+    for (let k = 0; k < NOOKS; k++) {
+      assert.equal(nookExists(ti, k), !(near > 0 && k === near - 1), `terrace ${ti} nook ${k}`);
+    }
+  }
+});
+
+test('a tree will not stand over a beehive, nor a beehive go under a tree', () => {
+  const farm = makeFarm();
+  const k = nooksOf(0).find((n) => nookExists(0, n) && n + 1 < COLS) ;
+  assert.ok(placeStructure(farm, 0, k, 'beehive', T0));
+  assert.equal(canPlace(farm, 0, k, APPLE), 'not enough room', 'a tree planted over the hive');
+  assert.ok(takeStructure(farm, 0, k, T0));
+  assert.ok(plant(farm, 0, k, APPLE, T0));
+  assert.equal(canPlaceInNook(farm, 0, k), 'under a plant');
+  // the nooks either side of the tree are fine, and help it
+  const beside = k + 1 < NOOKS && nookExists(0, k + 1) ? k + 1 : k - 1;
+  assert.ok(placeStructure(farm, 0, beside, 'beehive', T0));
+  assert.ok(fitOf(farm, 0, k, APPLE, plotAt(farm, 0, k)).bees);
+});
+
+test('structures move nook to nook and terrace to terrace, and come back up whole', () => {
+  const farm = makeFarm();
+  const ti = addTilledTerrace(farm);
+  const [a, b] = nooksOf(0);
+  placeStructure(farm, 0, a, 'compost', T0);
+  assert.ok(moveStructure(farm, 0, a, 0, b, T0));
+  assert.equal(structureAt(farm, 0, a), null);
+  assert.equal(structureAt(farm, 0, b), 'compost');
+  const far = nooksOf(ti)[0];
+  assert.ok(moveStructure(farm, 0, b, ti, far, T0));
+  assert.ok(!moveStructure(farm, ti, far, ti, far, T0), 'moving onto itself counted');
+  assert.equal(takeStructure(farm, ti, far, T0), 'compost');
+  assert.equal(takeStructure(farm, ti, far, T0), null);
 });
 
 // ── growth ─────────────────────────────────────────────────────────────────
@@ -185,7 +237,7 @@ test('a week away leaves everything ripe and nothing hoarded', () => {
 
 test('a sprinkler waters its own terrace forever, and only its own', () => {
   const farm = makeFarm();
-  addTerrace(farm, T0);
+  addTilledTerrace(farm);
   plant(farm, 0, 0, STRAWBERRY, T0);
   plant(farm, 1, 0, STRAWBERRY, T0);
   installSprinkler(farm, 1, T0);
@@ -199,7 +251,7 @@ test('a sprinkler waters its own terrace forever, and only its own', () => {
 test('irrigation waters the mountain, including terraces bought later', () => {
   const farm = makeFarm();
   installIrrigation(farm, T0);
-  addTerrace(farm, T0);
+  addTilledTerrace(farm);
   plant(farm, 1, 3, STRAWBERRY, T0);
   evaluateFarm(farm, T0 + DAY);
   assert.ok(isRipe(plotAt(farm, 1, 3)));
@@ -251,7 +303,8 @@ test('an annual is gone at its harvest and leaves bare ground', () => {
   assert.ok(got.count >= yieldOf(WATERMELON));
   assert.equal(plotAt(farm, 0, 2), null);
   assert.equal(plotAt(farm, 0, 3), null);
-  assert.equal(bareTiles(farm).length, COLS);
+  assert.equal(groundAt(farm, 0, 2), TILLED, 'a harvest un-tilled the ground');
+  assert.equal(groundAt(farm, 0, 3), TILLED);
 });
 
 test('harvesting unripe or bare ground takes nothing', () => {
@@ -302,20 +355,50 @@ test('the ground is wettest beside the stream and dries out away from it', () =>
 
 test('a pond wets the ground either side of it, wherever it is dug', () => {
   const farm = makeFarm();
-  plant(farm, 0, 4, STRAWBERRY, T0);
-  const before = fitOf(farm, 0, 4, STRAWBERRY, plotAt(farm, 0, 4));
+  plant(farm, 0, 5, STRAWBERRY, T0);
+  const before = fitOf(farm, 0, 5, STRAWBERRY, plotAt(farm, 0, 5));
   assert.equal(before.moisture, 'dry');
-  placeStructure(farm, 0, 5, 'pond', T0);
-  const after = fitOf(farm, 0, 4, STRAWBERRY, plotAt(farm, 0, 4));
+  placeStructure(farm, 0, 4, 'pond', T0);           // the nook between tiles 4 and 5
+  const after = fitOf(farm, 0, 5, STRAWBERRY, plotAt(farm, 0, 5));
   assert.equal(after.moisture, 'wet');
   assert.ok(after.speed > before.speed);
+  assert.equal(moistureAt(farm.terraces[0], 0, 4), 'wet', 'the other side of the pond stayed dry');
+});
+
+test('an open channel wets the whole shelf a step, and closing it puts it back', () => {
+  const farm = makeFarm();
+  const terrace = farm.terraces[0];
+  const base = [...Array(COLS).keys()].map((c) => moistureAt(terrace, 0, c));
+  assert.ok(base.includes('dry'));
+  assert.ok(installChannel(farm, 0, T0));
+  assert.ok(!installChannel(farm, 0, T0), 'dug the channel twice');
+  const open = [...Array(COLS).keys()].map((c) => moistureAt(terrace, 0, c));
+  const step = { dry: 'damp', damp: 'wet', wet: 'wet' };
+  assert.deepEqual(open, base.map((m) => step[m]));
+  assert.ok(setChannel(farm, 0, false, T0));
+  assert.deepEqual([...Array(COLS).keys()].map((c) => moistureAt(terrace, 0, c)), base);
+  assert.ok(!setChannel(farm, 0, false, T0), 'closed a closed gate');
+  assert.ok(!setChannel(farm, 9, true, T0));
+});
+
+test('opening the channel speeds a wet-lover up from now on, never retroactively', () => {
+  const farm = makeFarm();
+  plant(farm, 0, 5, STRAWBERRY, T0);                  // strawberries like it wet; tile 5 is dry
+  water(farm, 0, 5, T0);
+  const plot = plotAt(farm, 0, 5);
+  const before = speedOf(farm, 0, plot);
+  installChannel(farm, 0, T0 + MIN);
+  const after = speedOf(farm, 0, plot);
+  assert.ok(after > before);
+  evaluateFarm(farm, T0 + 2 * MIN);
+  assert.ok(Math.abs(plot.progressMs - Math.min(stageMsOf(plot), MIN * before + MIN * after)) < 1);
 });
 
 test('a beehive makes its neighbours bear more, and compost makes them grow faster', () => {
   const farm = makeFarm();
   plant(farm, 0, 0, CHERRY, T0);                 // cherry: ten to a harvest
   const plain = fitOf(farm, 0, 0, CHERRY, plotAt(farm, 0, 0));
-  placeStructure(farm, 0, 2, 'beehive', T0);
+  placeStructure(farm, 0, 1, 'beehive', T0);          // the nook to the tree's right
   const bees = fitOf(farm, 0, 0, CHERRY, plotAt(farm, 0, 0));
   assert.ok(bees.bees);
   assert.ok(bees.yield > plain.yield, 'the bees did nothing');
@@ -324,12 +407,12 @@ test('a beehive makes its neighbours bear more, and compost makes them grow fast
   const f2 = makeFarm();
   plant(f2, 0, 0, STRAWBERRY, T0);
   const slow = speedOf(f2, 0, plotAt(f2, 0, 0));
-  placeStructure(f2, 0, 1, 'compost', T0);
+  placeStructure(f2, 0, 0, 'compost', T0);
   assert.ok(speedOf(f2, 0, plotAt(f2, 0, 0)) > slow, 'compost did nothing');
-  // and only next door: two tiles away it is out of reach
+  // and only next door: a nook further along is out of reach
   const f3 = makeFarm();
   plant(f3, 0, 0, STRAWBERRY, T0);
-  placeStructure(f3, 0, 2, 'compost', T0);
+  placeStructure(f3, 0, 1, 'compost', T0);
   assert.equal(speedOf(f3, 0, plotAt(f3, 0, 0)), slow);
 });
 
@@ -347,7 +430,7 @@ test('a new neighbour speeds a plant up from now on, never retroactively', () =>
   const { farm } = planted(PINEAPPLE, 0);
   const plot = plotAt(farm, 0, 0);
   const before = speedOf(farm, 0, plot);
-  placeStructure(farm, 0, 1, 'compost', T0 + HOUR);
+  placeStructure(farm, 0, 0, 'compost', T0 + HOUR);
   evaluateFarm(farm, T0 + 2 * HOUR);
   const after = speedOf(farm, 0, plot);
   assert.ok(after > before);
@@ -363,8 +446,6 @@ test('digging something up hands back what it was, and leaves bare ground', () =
   assert.deepEqual(dug, { kind: 'tree', level: APPLE, harvested: null });
   assert.equal(plotAt(farm, 0, 2), null);
   assert.equal(plotAt(farm, 0, 3), null);
-  placeStructure(farm, 0, 0, 'beehive', T0);
-  assert.deepEqual(dig(farm, 0, 0, T0), { kind: 'beehive', level: 0, harvested: null });
   assert.equal(dig(farm, 0, 5, T0), null, 'dug up bare ground');
 });
 
@@ -399,7 +480,7 @@ test('moving a grown tree keeps it grown, mid-cycle and watered', () => {
 
 test('things move between terraces, and refuse to land on each other', () => {
   const farm = makeFarm();
-  addTerrace(farm, T0);
+  addTilledTerrace(farm);
   plant(farm, 0, 0, APPLE, T0);
   plant(farm, 1, 1, STRAWBERRY, T0);
   assert.equal(move(farm, 0, 0, 1, 0, T0), null, 'a tree landed on a strawberry');
@@ -414,9 +495,10 @@ test('things move between terraces, and refuse to land on each other', () => {
 
 test('a whole terrace can be cleared and laid out again from scratch', () => {
   const farm = makeStarterFarm(T0);
-  placeStructure(farm, 0, 5, 'beehive', T0);
+  placeStructure(farm, 0, 4, 'beehive', T0);
   const back = [];
   while (farm.terraces[0].plots.length) back.push(dig(farm, 0, farm.terraces[0].plots[0].col, T0));
+  back.push({ kind: takeStructure(farm, 0, 4, T0) });
   assert.equal(bareTiles(farm).length, COLS);
   assert.deepEqual(back.map((d) => d.kind).sort(), ['bed', 'beehive', 'tree']);
   for (let col = 0; col < COLS; col++) assert.ok(plant(farm, 0, col, STRAWBERRY, T0));
@@ -437,8 +519,6 @@ test('fertilizer halves what is left, and stacks', () => {
 test('fertilizer is useless on bare earth, structures and fruit already ripe', () => {
   const { farm } = planted(STRAWBERRY, 0);
   assert.ok(!fertilize(farm, 0, 5, T0));
-  placeStructure(farm, 0, 4, 'compost', T0);
-  assert.ok(!fertilize(farm, 0, 4, T0));
   evaluateFarm(farm, T0 + DAY);
   assert.ok(!fertilize(farm, 0, 0, T0 + DAY));
 });
@@ -454,7 +534,81 @@ test('terraces are bought up the hill until the mountain runs out', () => {
   assert.equal(nextTerraceIndex(farm), null);
   assert.ok(!addTerrace(farm, T0));
   assert.equal(farm.terraces.length, MAX_TERRACES);
-  assert.equal(bareTiles(farm).length, MAX_TERRACES * COLS);
+  // the first shelf comes ready to sow; every one bought after it is wild
+  assert.equal(bareTiles(farm).length, COLS);
+  assert.equal(tilesNeedingWork(farm).length, (MAX_TERRACES - 1) * COLS);
+});
+
+// ── making ground ──────────────────────────────────────────────────────────
+
+test('a new shelf is wild, and each tile is cleared, conditioned and tilled before it takes seed', () => {
+  const farm = makeFarm();
+  addTerrace(farm, T0);
+  assert.equal(groundAt(farm, 1, 2), WILD);
+  assert.equal(canPlace(farm, 1, 2, STRAWBERRY), 'not tilled yet');
+  assert.ok(!plant(farm, 1, 2, STRAWBERRY, T0));
+  assert.deepEqual(
+    [workGround(farm, 1, 2, T0), workGround(farm, 1, 2, T0), workGround(farm, 1, 2, T0), workGround(farm, 1, 2, T0)],
+    ['cleared', 'conditioned', 'tilled', null],
+  );
+  assert.deepEqual(GROUND, ['wild', 'cleared', 'conditioned', 'tilled']);
+  assert.ok(isSowable(farm, 1, 2));
+  assert.ok(plant(farm, 1, 2, STRAWBERRY, T0));
+  // a tree needs both its tiles made
+  assert.equal(anchorFor(farm, 1, 3, APPLE), null);
+  assert.equal(workGround(farm, 9, 0, T0), null, 'worked a terrace nobody owns');
+});
+
+test('a plant cannot be moved onto ground nobody has made', () => {
+  const farm = makeFarm();
+  addTerrace(farm, T0);
+  plant(farm, 0, 0, STRAWBERRY, T0);
+  assert.equal(move(farm, 0, 0, 1, 0, T0), null);
+});
+
+test('stones surface in bare ground over time — never under a plant — and come off in one tap', () => {
+  const farm = makeFarm();
+  plant(farm, 0, 0, STRAWBERRY, T0);
+  evaluateFarm(farm, T0);
+  // give every window its chance across a long, but capped, absence
+  let t = T0;
+  for (let i = 0; i < 200 && !farm.terraces[0].rocks.some(Boolean); i++) {
+    t += TUNING.rockWindowMs;
+    evaluateFarm(farm, t);
+  }
+  assert.ok(!rockAt(farm, 0, 0), 'a stone came up under a strawberry');
+  const col = farm.terraces[0].rocks.findIndex(Boolean);
+  assert.ok(col > 0, 'no stone ever surfaced');
+  assert.ok(needsWork(farm, 0, col));
+  assert.equal(canPlace(farm, 0, col, STRAWBERRY), 'a stone in the way');
+  assert.equal(workGround(farm, 0, col, t), 'stone');
+  assert.ok(!rockAt(farm, 0, col));
+  assert.equal(groundAt(farm, 0, col), TILLED, 'picking a stone un-tilled the ground');
+  assert.ok(plant(farm, 0, col, STRAWBERRY, t));
+});
+
+test('stones are the same stones however often the farm is looked at', () => {
+  const a = makeFarm(), b = makeFarm();
+  evaluateFarm(a, T0);
+  evaluateFarm(b, T0);
+  for (let i = 1; i <= 40; i++) evaluateFarm(a, T0 + i * TUNING.rockWindowMs);
+  for (let i = 1; i <= 40; i++) {
+    evaluateFarm(b, T0 + i * TUNING.rockWindowMs - 1);
+    evaluateFarm(b, T0 + i * TUNING.rockWindowMs);
+  }
+  assert.deepEqual(a.terraces[0].rocks, b.terraces[0].rocks);
+});
+
+test('a month away turns up some stones, not a quarry, and a first look turns up none', () => {
+  const farm = makeFarm();
+  addTerrace(farm, T0);
+  for (let col = 0; col < COLS; col++) while (needsWork(farm, 1, col)) workGround(farm, 1, col, T0);
+  const fresh = makeFarm();
+  evaluateFarm(fresh, T0 + 30 * DAY);
+  assert.ok(!fresh.terraces[0].rocks.some(Boolean), 'stones backdated to before anyone looked');
+  evaluateFarm(farm, T0 + 30 * DAY);
+  const n = farm.terraces.flatMap((t) => t.rocks).filter(Boolean).length;
+  assert.ok(n < 2 * COLS, `${n} stones`);
 });
 
 test('the soonest ripening is the plot still on its way, at its own speed', () => {
@@ -502,11 +656,15 @@ test('a nonsense clock is ignored rather than propagated into the save', () => {
 
 test('a farm round-trips through a save unchanged', () => {
   const farm = makeStarterFarm(T0);
+  const ti = addTilledTerrace(farm);
   addTerrace(farm, T0);
-  plant(farm, 1, 0, GRAPE, T0);
-  placeStructure(farm, 1, 1, 'beehive', T0);
-  plant(farm, 1, 3, WATERMELON, T0);
-  installSprinkler(farm, 1, T0);
+  workGround(farm, 2, 1, T0);
+  plant(farm, ti, 0, GRAPE, T0);
+  placeStructure(farm, ti, nooksOf(ti)[1], 'beehive', T0);
+  plant(farm, ti, 3, WATERMELON, T0);
+  installSprinkler(farm, ti, T0);
+  installChannel(farm, 0, T0);
+  farm.terraces[0].rocks[5] = true;
   evaluateFarm(farm, T0 + 20 * MIN);
   const s = serialize(farm);
   assert.deepEqual(serialize(restore(JSON.parse(JSON.stringify(s)))), s);
@@ -523,10 +681,10 @@ test('a mid-cycle mature tree comes back mid-cycle, not re-planted', () => {
 });
 
 test('a save from another game, or no save at all, restores nothing', () => {
-  for (const junk of [null, undefined, {}, { v: 99, terraces: [] }, { v: 2 }, { v: 2, terraces: [] }]) {
+  for (const junk of [null, undefined, {}, { v: 99, terraces: [] }, { v: 3 }, { v: 3, terraces: [] }, { v: 2, terraces: [] }]) {
     assert.equal(restore(junk), null, JSON.stringify(junk));
   }
-  assert.equal(restore({ v: 2, terraces: new Array(MAX_TERRACES + 1).fill({}) }), null);
+  assert.equal(restore({ v: 3, terraces: new Array(MAX_TERRACES + 1).fill({}) }), null);
 });
 
 test('a hostile save yields bare earth, never an impossible plant', () => {
@@ -540,28 +698,40 @@ test('a hostile save yields bare earth, never an impossible plant', () => {
     'a string',
     null,
   ];
-  const farm = restore({ v: 2, terraces: [{ plots }] });
+  const farm = restore({ v: 3, terraces: [{ plots, ground: [3, 3, 3, 3, 3, 3], nooks: ['windmill', 7, null, null, null] }] });
   assert.ok(farm);
   const kept = farm.terraces[0].plots;
   assert.equal(kept.length, 1, `kept ${JSON.stringify(kept)}`);
   assert.equal(kept[0].col, 2);
   assert.equal(kept[0].progressMs, 0, 'negative progress was believed');
+  assert.ok(farm.terraces[0].nooks.every((n) => n === null), 'a nook held something nobody sells');
+});
+
+test('a hostile save cannot claim a stone under a plant, a beehive under a tree, or ground past tilled', () => {
+  const farm = restore({ v: 3, terraces: [{
+    plots: [{ col: 0, kind: 'tree', level: APPLE }],
+    ground: [9, -1, 'x', 3, 0, 2],
+    rocks: [1, 1, 0, 0, 1, 1],
+    nooks: ['beehive', 'pond', null, null, null],
+  }] });
+  const t = farm.terraces[0];
+  assert.deepEqual(t.ground, [TILLED, TILLED, WILD, TILLED, WILD, 2], 'ground under the tree is tilled; junk is wild');
+  assert.deepEqual(t.rocks, [false, false, false, false, false, false], 'a stone on unworked ground or under a tree');
+  assert.equal(t.nooks[0], null, 'a beehive under the apple tree');
 });
 
 test('two saved plots claiming the same ground keep the first, lose the second', () => {
-  const farm = restore({ v: 2, terraces: [{ plots: [
+  const farm = restore({ v: 3, terraces: [{ ground: [3, 3, 3, 3, 3, 3], plots: [
     { col: 0, kind: 'tree', level: APPLE },
     { col: 1, kind: 'bed', level: STRAWBERRY },
-    { col: 1, kind: 'pond' },
-    { col: 2, kind: 'pond' },
+    { col: 2, kind: 'bed', level: GRAPE },
   ] }] });
   assert.equal(plotAt(farm, 0, 1).level, APPLE);
-  assert.equal(plotAt(farm, 0, 2).kind, 'pond');
-  assert.equal(farm.terraces[0].plots.length, 2);
+  assert.equal(farm.terraces[0].plots.length, 1);
 });
 
 test('a save cannot grow a plot past ripe', () => {
-  const farm = restore({ v: 2, terraces: [{ plots: [
+  const farm = restore({ v: 3, terraces: [{ plots: [
     { col: 0, kind: 'bed', level: STRAWBERRY, progressMs: 1e12, lastEvalMs: T0, wateredUntilMs: T0 },
   ] }] });
   assert.equal(plotAt(farm, 0, 0).progressMs, growthOf(STRAWBERRY));
@@ -599,22 +769,61 @@ test('a version-1 farm is carried forward with every crop where it was', () => {
   assert.equal(plotAt(farm, 0, 3), null);
   assert.equal(plotAt(farm, 0, 4).level, PINEAPPLE);
   assert.equal(plotAt(farm, 1, 0).level, GRAPE);
-  assert.equal(serialize(farm).v, 2);
+  assert.equal(serialize(farm).v, 3);
+  assert.equal(tilesNeedingWork(farm).length, 0, 'an old farm was sent back to clear its own land');
+});
+
+// Version 2 stood ponds, hives and compost on tiles. They move into the nearest
+// free nook on the same shelf and the tile they stood on becomes ground to
+// plant; one with nowhere to go is handed back rather than lost.
+test('a version-2 farm moves its structures off the tiles and into the nooks', () => {
+  const v2 = { v: 2, irrigation: false, terraces: [
+    { sprinkler: false, plots: [
+      { col: 0, kind: 'bed', level: STRAWBERRY, progressMs: 500, lastEvalMs: T0, wateredUntilMs: 0, mature: false },
+      { col: 1, kind: 'beehive' },
+      { col: 2, kind: 'tree', level: APPLE, progressMs: 0, lastEvalMs: T0, wateredUntilMs: 0, mature: false },
+      { col: 4, kind: 'pond' },
+      { col: 5, kind: 'compost' },
+    ] },
+  ] };
+  const farm = restore(v2);
+  assert.ok(farm);
+  const t = farm.terraces[0];
+  assert.equal(plotAt(farm, 0, 0).progressMs, 500);
+  assert.equal(plotAt(farm, 0, 1), null, 'the hive is still on a tile');
+  assert.equal(plotAt(farm, 0, 4), null);
+  assert.equal(plotAt(farm, 0, 5), null);
+  assert.equal(t.nooks[2], null, 'something moved in under the apple tree');
+  const seated = t.nooks.filter(Boolean).sort();
+  assert.deepEqual([...seated, ...(farm.displaced || [])].sort(), ['beehive', 'compost', 'pond'], 'a structure vanished');
+  // the hive, which stood beside the strawberry, still stands beside it
+  assert.ok(fitOf(farm, 0, 0, STRAWBERRY, plotAt(farm, 0, 0)).bees || (farm.displaced || []).includes('beehive'));
+  assert.equal(tilesNeedingWork(farm).length, 0);
+  assert.equal(serialize(farm).v, 3);
+});
+
+test('a version-2 shelf with more structures than nooks hands the rest back', () => {
+  const v2 = { v: 2, terraces: [{ plots: [0, 1, 2, 3, 4, 5].map((col) => ({ col, kind: 'beehive' })) }] };
+  const farm = restore(v2);
+  const seated = farm.terraces[0].nooks.filter(Boolean).length;
+  assert.equal(seated, nooksOf(0).length);
+  assert.equal(seated + farm.displaced.length, 6);
 });
 
 test('every plot in a restored farm is a legal plot the host can act on', () => {
   const farm = makeStarterFarm(T0);
-  addTerrace(farm, T0);
-  plant(farm, 1, 4, APPLE, T0);
-  placeStructure(farm, 1, 0, 'pond', T0);
+  const ti = addTilledTerrace(farm);
+  plant(farm, ti, 4, APPLE, T0);
+  placeStructure(farm, ti, nooksOf(ti)[0], 'pond', T0);
   const back = restore(JSON.parse(JSON.stringify(serialize(farm))));
   evaluateFarm(back, T0 + DAY);
-  for (const { ti, col, plot } of eachPlot(back)) {
-    assert.equal(plotAt(back, ti, col), plot);
+  for (const { ti: t, col, plot } of eachPlot(back)) {
+    assert.equal(plotAt(back, t, col), plot);
     assert.ok(col >= 0 && col + plot.span <= COLS);
-    if (isPlant(plot)) assert.equal(plot.kind, farmOf(plot.level).kind);
-    else assert.ok(STRUCTURE_KINDS.includes(plot.kind));
+    assert.ok(isPlant(plot));
+    assert.equal(plot.kind, farmOf(plot.level).kind);
   }
+  assert.equal(structureAt(back, ti, nooksOf(ti)[0]), 'pond');
 });
 
 test('evaluatePlot on its own is the same rule the farm applies', () => {

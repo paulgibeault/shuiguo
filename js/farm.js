@@ -12,11 +12,23 @@
 // rule in this file testable by handing it a number.
 //
 // THE GROUND IS FREE-FORM. A terrace is a row of TUNING.tilesPerTerrace tiles
-// and anything can stand on any of them: a bed on one tile, a tree across two,
-// a pond, a beehive. Nothing is fixed — every plant can be moved with its
-// growth intact, or dug up back into the drawer, and the whole mountain can be
-// cleared and laid out again. Where things stand matters (js/terrain.js), which
-// is the reason to want to.
+// and any plant can stand on any of them: a bed on one tile, a tree across
+// two. Between each two tiles is a NOOK (js/farm-layout.js), and that is where
+// the things that are not plants go — a pond, a beehive, a compost bin — so
+// they never cost a planting tile, and they help both plants beside them.
+// Nothing is fixed — every plant can be moved with its growth intact, or dug
+// up back into the drawer, and the whole mountain can be cleared and laid out
+// again. Where things stand matters (js/terrain.js), which is the reason to
+// want to.
+//
+// THE GROUND HAS TO BE MADE. A shelf bought off the mountain is wild: brush
+// and stones. Each tile is cleared, conditioned and tilled before it will take
+// a seed — three taps, each one a small satisfying job, and a bulk verb for
+// the whole shelf. Once tilled, a tile stays tilled. Stones work their way up
+// through bare earth over time (frost heave, the way every hill farm knows
+// it) and a stone has to be picked off before anything is sown there — but
+// only ever on BARE ground: nothing surfaces under a growing plant, so a stone
+// is a thing found, never a thing that spoils.
 //
 // Money lives in js/campaign.js. Nothing here charges for anything: verbs do
 // the deed, the host does the paying, and digging up hands back WHAT was dug
@@ -32,16 +44,23 @@ import {
   farmOf, growthOf, cycleOf, isPerennial, spanOf, isStructure,
 } from './constants.js';
 import { fitOf } from './terrain.js';
-import { tilesBeforeStream } from './farm-layout.js';
+import { tilesBeforeStream, nookExists, NOOKS } from './farm-layout.js';
 
-const SAVE_VERSION = 2;
+const SAVE_VERSION = 3;
 const COLS = TUNING.tilesPerTerrace;
+
+// How far along a tile of ground is, from the mountain's own scrub to a bed
+// ready for seed. Only TILLED ground takes a plant.
+export const GROUND = ['wild', 'cleared', 'conditioned', 'tilled'];
+export const WILD = 0;
+export const TILLED = GROUND.length - 1;
 
 // ── shape ──────────────────────────────────────────────────────────────────
 //
-// A plot is a thing standing on the terrace: `col` is its leftmost tile and
-// `span` how many it covers. Plants carry a level and their growth; structures
-// (pond, beehive, compost) carry only where they are.
+// A plot is a plant standing on the terrace: `col` is its leftmost tile and
+// `span` how many it covers, and it carries its level and its growth.
+// Structures are not plots: they are just a kind, in one of the terrace's
+// nooks.
 
 function makePlantPlot(col, level, wallNow) {
   return {
@@ -56,19 +75,50 @@ function makePlantPlot(col, level, wallNow) {
   };
 }
 
-function makeStructurePlot(col, kind) {
-  return { col, span: 1, kind, level: 0, progressMs: 0, lastEvalMs: 0, wateredUntilMs: 0, mature: false };
+// A terrace: its plants, what stands in each nook, how far each tile's ground
+// has been worked and whether a stone sits on it, and its two pieces of
+// equipment — a sprinkler (waters it, so the player never has to) and a
+// channel (a runnel led off the stream along the back of the shelf, which
+// wets the soil wherever its gate is open).
+function makeTerrace(ground = WILD) {
+  return {
+    plots: [],
+    nooks: new Array(NOOKS).fill(null),
+    ground: new Array(COLS).fill(ground),
+    rocks: new Array(COLS).fill(false),
+    sprinkler: false,
+    channel: false,
+    channelOpen: false,
+  };
 }
 
-function makeTerrace() {
-  return { plots: [], sprinkler: false };
-}
-
+// `rockCheckMs` is the last moment stones were given their chance to surface;
+// null means "never yet", and the first look starts the clock rather than
+// backdating a mountain of stones.
 export function makeFarm() {
-  return { terraces: [makeTerrace()], irrigation: false };
+  return { terraces: [makeTerrace(TILLED)], irrigation: false, rockCheckMs: null };
 }
 
 export function isPlant(plot) { return !!plot && !!plot.level && !isStructure(plot.kind); }
+
+// The ground a tile is in, 0..TILLED, and whether a stone has come up on it.
+export function groundAt(farm, ti, col) {
+  const t = farm && farm.terraces[ti];
+  return t && Number.isInteger(col) && col >= 0 && col < COLS ? t.ground[col] : null;
+}
+export function rockAt(farm, ti, col) {
+  const t = farm && farm.terraces[ti];
+  return !!(t && t.rocks[col]);
+}
+// Ready for seed: tilled and stone-free.
+export function isSowable(farm, ti, col) {
+  return groundAt(farm, ti, col) === TILLED && !rockAt(farm, ti, col);
+}
+// Does this tile want a job doing before anything can grow on it?
+export function needsWork(farm, ti, col) {
+  const g = groundAt(farm, ti, col);
+  return g != null && (g < TILLED || rockAt(farm, ti, col));
+}
 
 // The farm the first appraisal buys: one terrace with a young cherry tree
 // standing in the middle of it, dry, and one bed by the stream already half
@@ -152,7 +202,40 @@ export function evaluateFarm(farm, wallNow) {
     const speeds = terrace.plots.map((p) => speedOf(farm, ti, p));
     terrace.plots.forEach((p, i) => evaluatePlot(p, wallNow, watered, speeds[i]));
   });
+  surfaceRocks(farm, wallNow);
   return farm;
+}
+
+// ── stones ─────────────────────────────────────────────────────────────────
+//
+// Time is cut into windows of TUNING.rockWindowMs, and in each one every bare,
+// tilled, stone-free tile has a TUNING.rockChance of turning up a stone. Which
+// tiles do is a hash of the tile and the window — not an rng — so the same
+// farm looked at twice is the same farm, the rule is testable with a number,
+// and no save can be re-rolled. A long absence is capped at
+// TUNING.rockCatchUp windows: a month away finds some stones, not a quarry.
+function rockHash(ti, col, w) {
+  const v = Math.sin((ti + 1) * 127.1 + (col + 1) * 311.7 + w * 74.7) * 43758.5453;
+  return v - Math.floor(v);
+}
+
+function surfaceRocks(farm, wallNow) {
+  if (!Number.isFinite(wallNow)) return;
+  if (!isEpoch(farm.rockCheckMs)) { farm.rockCheckMs = wallNow; return; }
+  const W = TUNING.rockWindowMs;
+  const from = Math.floor(farm.rockCheckMs / W);
+  const to = Math.floor(wallNow / W);
+  if (to <= from) { farm.rockCheckMs = Math.max(farm.rockCheckMs, wallNow); return; }
+  for (let w = Math.max(from + 1, to - TUNING.rockCatchUp + 1); w <= to; w++) {
+    farm.terraces.forEach((terrace, ti) => {
+      for (let col = 0; col < COLS; col++) {
+        if (terrace.ground[col] !== TILLED || terrace.rocks[col]) continue;
+        if (plotAt(farm, ti, col)) continue;
+        if (rockHash(ti, col, w) < TUNING.rockChance) terrace.rocks[col] = true;
+      }
+    });
+  }
+  farm.rockCheckMs = wallNow;
 }
 
 // How much of the current stage is done, 0..1 — the painter's growth stage.
@@ -198,7 +281,6 @@ export function plotAt(farm, ti, col) {
 }
 
 function spanOfThing(what) {
-  if (isStructure(what)) return 1;
   if (Number.isInteger(what) && what >= 1 && what <= MAX_LEVEL) return spanOf(what);
   return 0;
 }
@@ -206,11 +288,22 @@ function spanOfThing(what) {
 // Are tiles [col, col+span) all on the terrace and bare (or held by `ignore`)?
 // …and, on terrace `ti`, not straddling the stream: the row parts around the
 // water (js/farm-layout.js), and a tree cannot stand with a foot in each bank.
-function isClear(terrace, col, span, ignore, ti) {
+// …and not standing over anything in a nook: a tree spread across two tiles
+// covers the nook between them, and will not be planted on top of a beehive.
+// `ground` asks the soil question too — tilled and stone-free — which is what
+// planting and moving need and a save being restored does not (the ground
+// array is restored after the plants on it).
+function isClear(terrace, col, span, ignore, ti, ground = true) {
   if (!Number.isInteger(col) || col < 0 || col + span > COLS) return false;
   if (span > 1 && ti != null) {
     const split = tilesBeforeStream(ti);
     if (col < split && col + span > split) return false;
+  }
+  for (let k = col; k < col + span - 1; k++) if (terrace.nooks[k]) return false;
+  if (ground) {
+    for (let c = col; c < col + span; c++) {
+      if (terrace.ground[c] !== TILLED || terrace.rocks[c]) return false;
+    }
   }
   for (const p of terrace.plots) {
     if (p === ignore) continue;
@@ -219,11 +312,11 @@ function isClear(terrace, col, span, ignore, ti) {
   return true;
 }
 
-// Where something `what` (a fruit level or a structure kind) would stand if the
-// player tapped tile `col`: that tile if it fits there, otherwise the nearest
-// leftward start that still covers the tapped tile. null if it fits nowhere
-// that covers it. A tap is a request to put a thing HERE, and a two-tile tree
-// tapped onto the last tile of a shelf grows leftward rather than refusing.
+// Where a plant of level `what` would stand if the player tapped tile `col`:
+// that tile if it fits there, otherwise the nearest leftward start that still
+// covers the tapped tile. null if it fits nowhere that covers it. A tap is a
+// request to put a thing HERE, and a two-tile tree tapped onto the last tile of
+// a shelf grows leftward rather than refusing.
 export function anchorFor(farm, ti, col, what, ignore = null) {
   const terrace = farm && farm.terraces[ti];
   const span = spanOfThing(what);
@@ -234,8 +327,8 @@ export function anchorFor(farm, ti, col, what, ignore = null) {
   return null;
 }
 
-// null when `what` can go in at exactly `col`, otherwise a short reason the
-// UI can show.
+// null when plant `what` can go in at exactly `col`, otherwise a short reason
+// the UI can show.
 export function canPlace(farm, ti, col, what) {
   const terrace = farm && farm.terraces[ti];
   if (!terrace) return 'no such terrace';
@@ -243,12 +336,94 @@ export function canPlace(farm, ti, col, what) {
   if (!span) return 'no such seed';
   if (!Number.isInteger(col) || col < 0 || col >= COLS) return 'no such tile';
   if (col + span > COLS) return 'not enough room';
+  for (let c = col; c < col + span; c++) {
+    if (terrace.ground[c] !== TILLED) return 'not tilled yet';
+    if (terrace.rocks[c]) return 'a stone in the way';
+  }
   if (!isClear(terrace, col, span, null, ti)) return 'not enough room';
   return null;
 }
 
 // Kept under its old name: plants are the common case.
 export const canPlant = canPlace;
+
+// ── the nooks ──────────────────────────────────────────────────────────────
+
+export function structureAt(farm, ti, k) {
+  const t = farm && farm.terraces[ti];
+  return t && Number.isInteger(k) && k >= 0 && k < NOOKS ? t.nooks[k] : null;
+}
+
+// Is nook k of terrace ti somewhere a structure could go right now? It has to
+// exist (not in the stream), be empty (or hold `ignore`, the thing being moved
+// out of it), and not be under a plant — a nook between two tiles of the same
+// tree is under its crown.
+export function canPlaceInNook(farm, ti, k, ignoreSelf = false) {
+  const terrace = farm && farm.terraces[ti];
+  if (!terrace) return 'no such terrace';
+  if (!nookExists(ti, k)) return 'no such nook';
+  if (terrace.nooks[k] && !ignoreSelf) return 'taken';
+  const left = plotAt(farm, ti, k);
+  if (left && left === plotAt(farm, ti, k + 1)) return 'under a plant';
+  return null;
+}
+
+export function placeStructure(farm, ti, k, kind, wallNow) {
+  if (!isStructure(kind) || canPlaceInNook(farm, ti, k)) return false;
+  evaluateFarm(farm, wallNow);
+  farm.terraces[ti].nooks[k] = kind;
+  return true;
+}
+
+// Take whatever stands in a nook back up. Returns its kind, or null.
+export function takeStructure(farm, ti, k, wallNow) {
+  const kind = structureAt(farm, ti, k);
+  if (!kind) return null;
+  evaluateFarm(farm, wallNow);
+  farm.terraces[ti].nooks[k] = null;
+  return kind;
+}
+
+// Move a structure from one nook to another. Banks growth at the old layout's
+// speeds first, for the same reason move() does.
+export function moveStructure(farm, ti, k, toTi, toK, wallNow) {
+  const kind = structureAt(farm, ti, k);
+  if (!kind) return false;
+  if (ti === toTi && k === toK) return false;
+  if (canPlaceInNook(farm, toTi, toK)) return false;
+  evaluateFarm(farm, wallNow);
+  farm.terraces[ti].nooks[k] = null;
+  farm.terraces[toTi].nooks[toK] = kind;
+  return true;
+}
+
+// ── working the ground ─────────────────────────────────────────────────────
+
+// One job on one tile: pick off a stone if there is one, otherwise take the
+// ground one step further — wild → cleared → conditioned → tilled. Returns
+// what was done ('stone', 'cleared', 'conditioned', 'tilled') or null if the
+// tile needed nothing.
+export function workGround(farm, ti, col, wallNow) {
+  const terrace = farm && farm.terraces[ti];
+  if (!terrace || !Number.isInteger(col) || col < 0 || col >= COLS) return null;
+  evaluateFarm(farm, wallNow);
+  if (terrace.rocks[col]) { terrace.rocks[col] = false; return 'stone'; }
+  if (terrace.ground[col] >= TILLED) return null;
+  terrace.ground[col] += 1;
+  return GROUND[terrace.ground[col]];
+}
+
+// Every tile on the farm with a job waiting, as { ti, col } — what the bulk
+// verb works through and what its button counts.
+export function tilesNeedingWork(farm) {
+  const out = [];
+  farm.terraces.forEach((terrace, ti) => {
+    for (let col = 0; col < COLS; col++) {
+      if (terrace.ground[col] < TILLED || terrace.rocks[col]) out.push({ ti, col });
+    }
+  });
+  return out;
+}
 
 function insert(terrace, plot) {
   terrace.plots.push(plot);
@@ -258,18 +433,9 @@ function insert(terrace, plot) {
 // ── the verbs ──────────────────────────────────────────────────────────────
 
 export function plant(farm, ti, col, level, wallNow) {
-  if (canPlace(farm, ti, col, level) || isStructure(level)) return false;
+  if (canPlace(farm, ti, col, level)) return false;
   evaluateFarm(farm, wallNow);
   insert(farm.terraces[ti], makePlantPlot(col, level, wallNow));   // planted thirsty
-  return true;
-}
-
-export function placeStructure(farm, ti, col, kind, wallNow) {
-  if (!isStructure(kind) || canPlace(farm, ti, col, kind)) return false;
-  evaluateFarm(farm, wallNow);
-  const plot = makeStructurePlot(col, kind);
-  plot.lastEvalMs = wallNow;
-  insert(farm.terraces[ti], plot);
   return true;
 }
 
@@ -341,15 +507,13 @@ function removePlot(terrace, plot) {
   if (i >= 0) terrace.plots.splice(i, 1);
 }
 
-// Dig up whatever stands on this tile and hand it back. Nothing is lost:
+// Dig up the plant on this tile and hand it back. Nothing is lost: its seed or
+// sapling goes back in the drawer, and if it was carrying ripe fruit that is
+// picked first (`harvested`).
 //
-//   a plant → its seed or sapling goes back in the drawer, and if it was
-//             carrying ripe fruit that is picked first (`harvested`)
-//   a structure → it goes back in the drawer as it was
-//
-// Returns { kind, level, harvested } — `level` for a plant, `kind` always —
-// or null if the tile was bare. The CALLER puts things back in the drawer;
-// the farm has no drawer.
+// Returns { kind, level, harvested }, or null if the tile was bare. The CALLER
+// puts things back in the drawer; the farm has no drawer. (Structures come up
+// out of their nooks with takeStructure.)
 //
 // A dug-up tree is a sapling again. Moving it (below) is how to keep a grown
 // tree; digging it up is starting over, which is what makes the two different
@@ -377,8 +541,7 @@ export function move(farm, ti, col, toTi, toCol, wallNow) {
   const from = farm.terraces[ti];
   const to = farm.terraces[toTi];
   if (!plot || !to) return null;
-  const what = isStructure(plot.kind) ? plot.kind : plot.level;
-  const anchor = anchorFor(farm, toTi, toCol, what, toTi === ti ? plot : null);
+  const anchor = anchorFor(farm, toTi, toCol, plot.level, toTi === ti ? plot : null);
   if (anchor == null) return null;
   if (toTi === ti && anchor === plot.col) return null;           // nowhere new
   evaluateFarm(farm, wallNow);
@@ -395,10 +558,31 @@ export function nextTerraceIndex(farm) {
   return farm.terraces.length < MAX_TERRACES ? farm.terraces.length : null;
 }
 
+// A new shelf comes as the mountain had it: wild.
 export function addTerrace(farm, wallNow) {
   if (nextTerraceIndex(farm) == null) return false;
   evaluateFarm(farm, wallNow);
-  farm.terraces.push(makeTerrace());
+  farm.terraces.push(makeTerrace(WILD));
+  return true;
+}
+
+// The channel: dug once, then its gate is opened and closed at will. It goes
+// in OPEN — the player bought it to wet something — and opening or closing it
+// banks growth at the old moisture first, since soil is part of speed.
+export function installChannel(farm, ti, wallNow) {
+  const terrace = farm.terraces[ti];
+  if (!terrace || terrace.channel) return false;
+  evaluateFarm(farm, wallNow);
+  terrace.channel = true;
+  terrace.channelOpen = true;
+  return true;
+}
+
+export function setChannel(farm, ti, open, wallNow) {
+  const terrace = farm.terraces[ti];
+  if (!terrace || !terrace.channel || terrace.channelOpen === !!open) return false;
+  evaluateFarm(farm, wallNow);
+  terrace.channelOpen = !!open;
   return true;
 }
 
@@ -437,11 +621,14 @@ export function ripeCount(farm) {
   return eachPlot(farm).filter(({ plot }) => isRipe(plot)).length;
 }
 
-// Bare tiles on the farm — what the 种 hint and "room to grow" are about.
+// Tiles ready for seed and empty — what the 种 hint and "room to grow" are
+// about. Wild ground and stones are jobs, not room.
 export function bareTiles(farm) {
   const out = [];
   farm.terraces.forEach((terrace, ti) => {
-    for (let col = 0; col < COLS; col++) if (!plotAt(farm, ti, col)) out.push({ ti, col });
+    for (let col = 0; col < COLS; col++) {
+      if (!plotAt(farm, ti, col) && isSowable(farm, ti, col)) out.push({ ti, col });
+    }
   });
   return out;
 }
@@ -483,19 +670,23 @@ export function serialize(farm) {
   return {
     v: SAVE_VERSION,
     irrigation: !!farm.irrigation,
+    rockCheckMs: isEpoch(farm.rockCheckMs) ? Math.round(farm.rockCheckMs) : null,
     terraces: farm.terraces.map((t) => ({
       sprinkler: !!t.sprinkler,
-      plots: t.plots.map((p) => (isStructure(p.kind)
-        ? { col: p.col, kind: p.kind }
-        : {
-          col: p.col,
-          kind: p.kind,
-          level: p.level,
-          progressMs: Math.round(p.progressMs),
-          lastEvalMs: Math.round(p.lastEvalMs),
-          wateredUntilMs: Math.round(p.wateredUntilMs),
-          mature: !!p.mature,
-        })),
+      channel: !!t.channel,
+      channelOpen: !!t.channelOpen,
+      ground: t.ground.slice(),
+      rocks: t.rocks.map((r) => (r ? 1 : 0)),
+      nooks: t.nooks.slice(),
+      plots: t.plots.map((p) => ({
+        col: p.col,
+        kind: p.kind,
+        level: p.level,
+        progressMs: Math.round(p.progressMs),
+        lastEvalMs: Math.round(p.lastEvalMs),
+        wateredUntilMs: Math.round(p.wateredUntilMs),
+        mature: !!p.mature,
+      })),
     })),
   };
 }
@@ -510,17 +701,12 @@ function restorePlot(raw, terrace, ti) {
   const col = raw.col;
   if (!Number.isInteger(col) || col < 0 || col >= COLS) return null;
 
-  if (isStructure(raw.kind)) {
-    if (!isClear(terrace, col, 1, null, ti)) return null;
-    return makeStructurePlot(col, raw.kind);
-  }
-
   const level = raw.level;
   if (!Number.isInteger(level) || level < 1 || level > MAX_LEVEL) return null;
   // The kind is the TABLE's, not the save's — a save claiming a watermelon tree
   // is describing a plant that has never existed.
   if (raw.kind !== farmOf(level).kind) return null;
-  if (!isClear(terrace, col, spanOf(level), null, ti)) return null;
+  if (!isClear(terrace, col, spanOf(level), null, ti, false)) return null;
 
   const plot = makePlantPlot(col, level, isEpoch(raw.lastEvalMs) ? raw.lastEvalMs : 0);
   plot.mature = raw.mature === true && isPerennial(level);
@@ -540,7 +726,7 @@ function restorePlot(raw, terrace, ti) {
 // no carrying across.
 function upgradeV1(save) {
   return {
-    v: SAVE_VERSION,
+    v: 2,
     irrigation: save.irrigation,
     terraces: (Array.isArray(save.terraces) ? save.terraces : []).map((t) => {
       if (!t || typeof t !== 'object') return t;
@@ -558,22 +744,95 @@ function upgradeV1(save) {
   };
 }
 
+// A version-2 farm stood its structures on tiles. Version 3 puts them in the
+// nooks between tiles, so each one is moved into the nearest free nook on its
+// own shelf — the one either side of the tile it stood on, by preference, so it
+// keeps helping at least one of the plants it was helping. Its old tile is
+// left as ground to plant. Every tile on a v2 farm was already planted or
+// plantable, so all of them come across tilled; a returning player is never
+// sent back to clear land they already farm.
+//
+// A structure with no free nook anywhere on its shelf is not lost: it comes
+// back in `displaced`, and js/campaign.js puts it back in the drawer.
+function upgradeV2(save) {
+  const displaced = [];
+  const terraces = (Array.isArray(save.terraces) ? save.terraces : []).map((t) => {
+    if (!t || typeof t !== 'object') return t;
+    const all = Array.isArray(t.plots) ? t.plots : [];
+    const plants = all.filter((p) => p && typeof p === 'object' && !isStructure(p.kind));
+    const structures = all.filter((p) => p && typeof p === 'object' && isStructure(p.kind)
+      && Number.isInteger(p.col) && p.col >= 0 && p.col < COLS);
+    return {
+      sprinkler: t.sprinkler,
+      ground: new Array(COLS).fill(TILLED),
+      plots: plants,
+      _structures: structures,
+    };
+  });
+  return { save: { v: SAVE_VERSION, irrigation: save.irrigation, rockCheckMs: null, terraces }, displaced };
+}
+
+// Seat v2's tile-standing structures in nooks, once the plants are restored
+// (a nook under a tree is not free).
+function seatDisplaced(farm, ti, structures, displaced) {
+  for (const s of structures) {
+    const order = [];
+    for (let k = 0; k < NOOKS; k++) order.push(k);
+    // nooks either side of the old tile first (k = col−1 and k = col), then by distance
+    order.sort((a, b) => Math.min(Math.abs(a - (s.col - 1)), Math.abs(a - s.col))
+      - Math.min(Math.abs(b - (s.col - 1)), Math.abs(b - s.col)) || a - b);
+    const k = order.find((n) => !canPlaceInNook(farm, ti, n));
+    if (k == null) displaced.push(s.kind);
+    else farm.terraces[ti].nooks[k] = s.kind;
+  }
+}
+
+function restoreFlags(raw, n, test) {
+  const out = new Array(n).fill(false);
+  if (Array.isArray(raw)) for (let i = 0; i < n; i++) out[i] = test(raw[i]);
+  return out;
+}
+
 export function restore(save) {
   if (save && save.v === 1) save = upgradeV1(save);
+  let displaced = [];
+  if (save && save.v === 2) ({ save, displaced } = upgradeV2(save));
   if (!save || save.v !== SAVE_VERSION || !Array.isArray(save.terraces)) return null;
   if (save.terraces.length < 1 || save.terraces.length > MAX_TERRACES) return null;
 
-  const farm = { terraces: [], irrigation: save.irrigation === true };
+  const farm = {
+    terraces: [],
+    irrigation: save.irrigation === true,
+    rockCheckMs: isEpoch(save.rockCheckMs) ? save.rockCheckMs : null,
+  };
   for (const [ti, rawTerrace] of save.terraces.entries()) {
-    const terrace = makeTerrace();
-    if (rawTerrace && typeof rawTerrace === 'object') {
-      terrace.sprinkler = rawTerrace.sprinkler === true;
-      for (const raw of Array.isArray(rawTerrace.plots) ? rawTerrace.plots : []) {
-        const plot = restorePlot(raw, terrace, ti);
-        if (plot) insert(terrace, plot);
+    // Ground we cannot read is ground nobody has worked: wild. (A save with no
+    // ground array at all is not one this version wrote.)
+    const terrace = makeTerrace(WILD);
+    farm.terraces.push(terrace);
+    if (!rawTerrace || typeof rawTerrace !== 'object') continue;
+    terrace.sprinkler = rawTerrace.sprinkler === true;
+    terrace.channel = rawTerrace.channel === true;
+    terrace.channelOpen = terrace.channel && rawTerrace.channelOpen === true;
+    for (const raw of Array.isArray(rawTerrace.plots) ? rawTerrace.plots : []) {
+      const plot = restorePlot(raw, terrace, ti);
+      if (plot) insert(terrace, plot);
+    }
+    terrace.ground = restoreFlags(rawTerrace.ground, COLS, (g) => g).map((g) => (
+      Number.isInteger(g) && g >= WILD && g <= TILLED ? g : WILD));
+    // A plant stands in tilled ground, whatever the save says about the soil.
+    for (const p of terrace.plots) for (let c = p.col; c < p.col + p.span; c++) terrace.ground[c] = TILLED;
+    terrace.rocks = restoreFlags(rawTerrace.rocks, COLS, (r) => r === 1 || r === true)
+      .map((r, c) => r && terrace.ground[c] === TILLED && !plotAt(farm, ti, c));
+    if (Array.isArray(rawTerrace._structures)) {
+      seatDisplaced(farm, ti, rawTerrace._structures, displaced);
+    } else if (Array.isArray(rawTerrace.nooks)) {
+      for (let k = 0; k < NOOKS; k++) {
+        const kind = rawTerrace.nooks[k];
+        if (isStructure(kind) && !canPlaceInNook(farm, ti, k)) terrace.nooks[k] = kind;
       }
     }
-    farm.terraces.push(terrace);
   }
+  if (displaced.length) farm.displaced = displaced;
   return farm;
 }

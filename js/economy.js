@@ -138,6 +138,7 @@ export const EQUIPMENT = {
   farm: TUNING.starterFarmCost,
   sprinkler: TUNING.sprinklerCost,
   irrigation: TUNING.irrigationCost,
+  channel: TUNING.channelCost,
 };
 
 export function priceOfEquipment(what) {

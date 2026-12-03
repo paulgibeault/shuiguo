@@ -129,6 +129,7 @@ export const FARM_PALETTE = {
   beeWing: '#eef6fb',
   humus: '#47331f',
   humusLight: '#6a4d33',
+  steam: '#f3ede2',       // the compost's warmth, at very low alpha
   // the fit badge, from a poor spot to an ideal one
   fitPoor: '#c27a6d',
   fitMeh: '#b9a08a',
@@ -157,16 +158,46 @@ export const PLANT = {
   cycleBloomFrom: 0.55,   // a mature perennial flowers past here in each cycle
   // The whole ambient-motion budget of a plot, and it is small on purpose: a
   // mountainside where everything moves is a mountainside where nothing reads.
+  //
+  // EVERYTHING IS ROOTED. Nothing that touches the ground moves: a plant BENDS
+  // (a shear that is zero at the soil and grows with height), so a trunk's foot,
+  // a trellis post and a melon lying on the earth stay exactly where they are,
+  // and the motion is all in the tops — which is where wind actually is.
   swayMs: 5200,           // one lean-and-back, per-plot phase offset
-  sway: 0.022,            // radians — a breeze in the leaves, not a storm
-  bobMs: 1800,            // ripe only, on the glint's own clock
-  bob: 0.02,              // as a fraction of the height budget
+  sway: 0.022,            // how far the top leans per unit of height — a breeze, not a storm
+  crownLag: 0.7,          // the crown follows the trunk a beat late (radians of phase) …
+  crownSway: 0.014,       // … and rocks on it by this much, about its own middle
+  flutterMs: 1500,        // every leaf on its own little clock, so foliage is never a rigid block
+  flutter: 0.07,          // radians at a gust's peak
+  fruitSwingMs: 2300,     // ripe fruit swings on its stalk: "pick me", without moving the plant
+  fruitSwing: 0.13,       // radians, about where the stalk holds it
   ringR: 0.46,            // progress ring radius, as a fraction of the budget
   rippleMs: 2600,         // the pond's one ring, outward and gone
   beeMs: 3400,            // one lap of the hive
 };
 
 const TAU = Math.PI * 2;
+
+// The breeze on one plot, −1..1: a slow lean with a quicker gust riding on it,
+// on two unrelated periods so it never visibly loops.
+function breeze(tMs, seed) {
+  const a = tMs / PLANT.swayMs * TAU + seed * 1.7;
+  return Math.sin(a) * 0.75 + Math.sin(a * 2.37 + seed * 0.9) * 0.25;
+}
+
+// Lean everything drawn after this by `lean` per unit of height. A shear, not a
+// rotation: y = 0 is untouched, so whatever stands on the soil stays planted.
+function bend(ctx, lean) {
+  if (lean) ctx.transform(1, 0, -lean, 1, 0, 0);
+}
+
+// One leaf's own flutter, in radians: a quick wobble on its own phase, scaled
+// up when the plot's breeze is gusting so the leaves and the lean agree.
+function flutter(p, i, amp) {
+  if (!p.motion) return 0;
+  const gust = 0.55 + 0.45 * Math.sin(p.tMs / PLANT.swayMs * TAU + p.seed * 1.7);
+  return Math.sin(p.tMs / PLANT.flutterMs * TAU + i * 2.39 + p.seed * 0.61) * amp * gust;
+}
 
 // The one growth stage a plot is showing, out of what js/farm.js knows about
 // it. Kept here rather than in farm.js because it is a drawing decision — how
@@ -367,10 +398,12 @@ export function paintCountdown(ctx, text, h) {
  * Vines bring their own trellis: it is part of the plant's picture now, drawn
  * behind the vine at every stage.
  *
- * The sway and the ripe bob are the plot's whole motion budget, and both are
- * DECORATION: under reduced motion they simply stop. The glint is not — it is
- * the only way the farm says "this one is ready", so it is painted outside the
- * moving transform and holds still and bright either way.
+ * The bend, the leaves' flutter and the swing of ripe fruit on its stalk are
+ * the plot's whole motion budget, and all of them are DECORATION: under reduced
+ * motion they simply stop. None of them moves anything at the soil line — a
+ * plant is rooted. The glint is not decoration — it is the only way the farm
+ * says "this one is ready", so it is painted outside every moving transform and
+ * holds still and bright either way.
  *
  * Returns the stage it drew.
  */
@@ -385,13 +418,11 @@ export function paintPlant(ctx, desc, h, opts) {
   const w = Number.isFinite(desc.w) && desc.w > 0 ? desc.w : h * (span === 2 ? 0.95 : 0.7);
   const p = { ctx, level, stage, w, h, tMs, motion: !!o.motion, seed };
 
+  // How far this plot is leaning right now, as a shear: each painter applies
+  // it (bend) to the parts of itself that stand up, AFTER drawing whatever is
+  // fixed to the ground — the shadow, a stake, a trellis.
+  p.lean = p.motion ? breeze(tMs, seed) * PLANT.sway : 0;
   ctx.save();
-  if (p.motion) {
-    // lean about the plot's own ground point, and bob only when there is fruit
-    // hanging there to anticipate picking
-    ctx.rotate(Math.sin(tMs / PLANT.swayMs * TAU + seed * 1.7) * PLANT.sway);
-    if (stage === 'ripe') ctx.translate(0, Math.sin(tMs / PLANT.bobMs * TAU + seed) * h * PLANT.bob);
-  }
   let glint;
   const species = farmOf(level).kind === desc.kind ? level : 0;
   if (desc.kind === 'vine') glint = paintVine(p);
@@ -417,7 +448,10 @@ function paintSeedling(p) {
   ctx.beginPath();
   addEllipse(ctx, 0, -s * 0.01, s * 0.16, s * 0.045);
   ctx.fill();
+  ctx.save();
+  bend(ctx, p.lean || 0);
   sprig(ctx, 0, s * 0.16, s * 0.075);
+  ctx.restore();
   return [s * 0.2, -s * 0.3];
 }
 
@@ -560,6 +594,16 @@ function paintTree(p, species) {
 
   groundShadow(ctx, w * form.rx * k * 0.85, h * 0.03);
 
+  // Everything above the soil bends with the breeze; the root flare sits at
+  // y ≈ 0, where the bend is nothing, so the tree stays planted.
+  ctx.save();
+  bend(ctx, p.lean || 0);
+  // The crown lags the trunk and rocks a touch on top of it — the secondary
+  // motion that makes a canopy read as leaves rather than as a lid.
+  const rock = p.motion
+    ? Math.sin(p.tMs / PLANT.swayMs * TAU + p.seed * 1.7 - PLANT.crownLag) * PLANT.crownSway
+    : 0;
+
   // trunk with a root flare, and its boughs, all one bark fill
   ctx.fillStyle = FARM_PALETTE.trunk;
   ctx.beginPath();
@@ -596,9 +640,10 @@ function paintTree(p, species) {
   // the fruit pull, at the one scale a trunk has room for.
   if (!young) paintKnot(ctx, tw, Math.max(forkY * 0.55, -h * 0.3), p.tMs, p.motion, p.seed);
 
-  // the crown
-  ctx.save();
+  // the crown, and everything hanging in it, about the crown's own middle
   ctx.translate(0, cy);
+  if (rock) ctx.rotate(rock);
+  ctx.save();
   ctx.scale(w * k, w * k);
   const ramp = RAMPS[form.ramp].map((key) => FARM_PALETTE[key]);
   const pink = species === 1 && stage === 'bloom';
@@ -612,25 +657,26 @@ function paintTree(p, species) {
     const s = w;
     const fr = form.fr * s;
     crown.fruit.forEach((f, i) => {
-      fruitAt(ctx, p.level, f.x * s, cy + f.y * s, fr, p.tMs, p.motion, p.seed, i);
+      fruitAt(ctx, p.level, f.x * s, f.y * s, fr, p.tMs, p.motion, p.seed, i, true);
     });
     // a few leaves in front of the fruit, so it hangs IN the crown rather than on it
     ctx.fillStyle = ramp[2];
     ctx.beginPath();
     crown.fruit.forEach((f, i) => {
       const x = f.x * s + fr * (i % 2 ? -0.7 : 0.7);
-      const y = cy + f.y * s - fr * 0.85;
-      addLeaf(ctx, x, y, fr * 1.25, fr * 0.9, (i % 2 ? -2.4 : -0.7));
+      const y = f.y * s - fr * 0.85;
+      addLeaf(ctx, x, y, fr * 1.25, fr * 0.9, (i % 2 ? -2.4 : -0.7) + flutter(p, i, PLANT.flutter));
     });
     ctx.fill();
     ctx.fillStyle = ramp[3];
     ctx.beginPath();
     crown.fruit.forEach((f, i) => {
       if (i % 2) return;
-      addLeaf(ctx, f.x * s - fr * 0.2, cy + f.y * s - fr * 1.05, fr * 1.05, fr * 0.7, -1.9);
+      addLeaf(ctx, f.x * s - fr * 0.2, f.y * s - fr * 1.05, fr * 1.05, fr * 0.7, -1.9 + flutter(p, i + 7, PLANT.flutter));
     });
     ctx.fill();
   }
+  ctx.restore();
   const top = cy - form.ry * w * k;
   return [w * form.rx * 0.7, top + h * 0.06];
 }
@@ -695,12 +741,16 @@ function paintWhip(p, mid, light) {
   const top = s * 0.5;
   groundShadow(ctx, s * 0.12, s * 0.02);
   ctx.lineCap = 'round';
+  // the stake is driven into the ground and does not move …
   ctx.strokeStyle = FARM_PALETTE.wood;
   ctx.lineWidth = Math.max(0.8, s * 0.022);
   ctx.beginPath();
   ctx.moveTo(s * 0.05, 0);
   ctx.lineTo(s * 0.05, -top * 1.05);
   ctx.stroke();
+  // … and the whip tied to it can only give a little
+  ctx.save();
+  bend(ctx, (p.lean || 0) * 0.5);
   ctx.strokeStyle = FARM_PALETTE.trunk;
   ctx.lineWidth = Math.max(0.8, s * 0.026);
   ctx.beginPath();
@@ -716,17 +766,19 @@ function paintWhip(p, mid, light) {
   }
   ctx.stroke();
   const leaves = [[0.55, -2.4, 0.9], [0.7, -0.6, 1], [0.85, -2.2, 0.95], [0.98, -1.3, 1.1], [0.95, -1.9, 0.9]];
+  const ang = leaves.map(([, a], i) => a + flutter(p, i, PLANT.flutter * 1.3));
   ctx.fillStyle = mid;
   ctx.beginPath();
-  for (const [t, a, k] of leaves) addLeaf(ctx, 0, -top * t, s * 0.13 * k, s * 0.09 * k, a);
+  leaves.forEach(([t, , k], i) => addLeaf(ctx, 0, -top * t, s * 0.13 * k, s * 0.09 * k, ang[i]));
   ctx.fill();
   ctx.fillStyle = light;
   ctx.beginPath();
-  for (const [t, a, k] of leaves) {
-    if (a < -1.5) continue;
-    addLeaf(ctx, 0, -top * t, s * 0.09 * k, s * 0.04 * k, a - 0.12);
-  }
+  leaves.forEach(([t, a, k], i) => {
+    if (a < -1.5) return;
+    addLeaf(ctx, 0, -top * t, s * 0.09 * k, s * 0.04 * k, ang[i] - 0.12);
+  });
   ctx.fill();
+  ctx.restore();
   return [s * 0.2, -top - s * 0.1];
 }
 
@@ -781,7 +833,7 @@ const ROSETTE = (() => {
   for (let i = 0; i < n; i++) {
     const a = -1.25 + (i / (n - 1)) * 2.5 + (rand() - 0.5) * 0.2;
     const back = Math.abs(a) < 0.75 && i % 2 === 0;
-    out.push({ a, reach: (back ? 0.44 : 0.32) + rand() * 0.06, s: 0.23 + rand() * 0.04, back });
+    out.push({ a, reach: (back ? 0.44 : 0.32) + rand() * 0.06, s: 0.23 + rand() * 0.04, back, i });
   }
   return out.sort((x, y) => (y.back - x.back));
 })();
@@ -793,9 +845,16 @@ function paintRosette(p) {
   const k = sprout ? 0.55 : 1;
   const s = Math.min(w, h * 0.75);
   groundShadow(ctx, s * 0.46 * k, s * 0.045);
+  ctx.save();
+  bend(ctx, (p.lean || 0) * 0.8);
 
   const leaves = sprout ? ROSETTE.filter((_, i) => i % 2 === 0) : ROSETTE;
-  const tip = (L) => [Math.sin(L.a) * L.reach * h * k * 0.78, -Math.cos(L.a) * L.reach * h * k * 0.9];
+  // every leaf nods on its own stalk; the stalks all leave the crown at the soil
+  const turn = new Map(leaves.map((L) => [L, L.a + flutter(p, L.i, PLANT.flutter)]));
+  const tip = (L) => {
+    const a = turn.get(L);
+    return [Math.sin(a) * L.reach * h * k * 0.78, -Math.cos(a) * L.reach * h * k * 0.9];
+  };
   // petioles
   ctx.strokeStyle = FARM_PALETTE.stem;
   ctx.lineWidth = Math.max(0.7, s * 0.022);
@@ -810,7 +869,7 @@ function paintRosette(p) {
   // leaflets: the back ones in shade, the front ones lit, three to a leaf
   const leaflets = (L, scale) => {
     const [x, y] = tip(L);
-    const base = L.a - Math.PI / 2;
+    const base = turn.get(L) - Math.PI / 2;
     for (const off of [-0.8, 0, 0.8]) {
       const len = L.s * s * k * (off ? 0.86 : 1) * scale;
       addPoly(ctx, LEAFLET, x, y, base + off, len, 1);
@@ -828,7 +887,7 @@ function paintRosette(p) {
   for (const L of leaves) {
     if (L.back) continue;
     const [x, y] = tip(L);
-    const base = L.a - Math.PI / 2;
+    const base = turn.get(L) - Math.PI / 2;
     for (const off of [-0.8, 0, 0.8]) {
       const len = L.s * s * k * (off ? 0.86 : 1);
       addPoly(ctx, LEAFLET_HALF, x, y, base + off, len, 1);
@@ -840,7 +899,7 @@ function paintRosette(p) {
   ctx.beginPath();
   for (const L of leaves) {
     const [x, y] = tip(L);
-    const base = L.a - Math.PI / 2;
+    const base = turn.get(L) - Math.PI / 2;
     for (const off of [-0.8, 0, 0.8]) {
       const len = L.s * s * k * (off ? 0.86 : 1) * 0.85;
       ctx.moveTo(x, y);
@@ -878,8 +937,9 @@ function paintRosette(p) {
       ctx.quadraticCurveTo(x * s * 0.95, -h * 0.32, x * s, -y * h - fr * 0.9);
     }
     ctx.stroke();
-    spots.forEach(([x, y], i) => fruitAt(ctx, level, x * s, -y * h, fr, p.tMs, p.motion, p.seed, i));
+    spots.forEach(([x, y], i) => fruitAt(ctx, level, x * s, -y * h, fr, p.tMs, p.motion, p.seed, i, true));
   }
+  ctx.restore();
   return [s * 0.36, top];
 }
 
@@ -899,7 +959,7 @@ const PINE_BLADES = (() => {
     const t = i / (n - 1);
     const a = (t - 0.5) * 2.7 + (rand() - 0.5) * 0.18;
     const shade = i % 3 === 0 ? 0 : (Math.abs(a) > 0.9 ? 1 : 2 + (i % 2));
-    out.push({ a, len: 0.62 - Math.abs(a) * 0.12 + rand() * 0.08, bw: 0.065 + rand() * 0.02, shade: Math.min(3, shade) });
+    out.push({ a, len: 0.62 - Math.abs(a) * 0.12 + rand() * 0.08, bw: 0.065 + rand() * 0.02, shade: Math.min(3, shade), i });
   }
   return out;
 })();
@@ -910,16 +970,20 @@ function paintPineapple(p) {
   const k = stage === 'sprout' ? 0.5 : 1;
   const s = Math.min(w, h * 0.75);
   groundShadow(ctx, s * 0.4 * k, s * 0.04);
+  ctx.save();
+  bend(ctx, (p.lean || 0) * 0.6);                  // stiff: a pineapple barely gives
   const tones = [FARM_PALETTE.pineDeep, FARM_PALETTE.pineShade, FARM_PALETTE.pineMid, FARM_PALETTE.pineLight];
   const blades = stage === 'sprout' ? PINE_BLADES.filter((_, i) => i % 2 === 1) : PINE_BLADES;
-  const blade = (b) => {
+  // each blade quivers a little about its own base, the tips furthest
+  const blade = (b0) => {
+    const b = { ...b0, a: b0.a + flutter(p, b0.i, PLANT.flutter * 0.35) };
     const L = b.len * h * k;
     const bw = b.bw * w * k;
     const tx = Math.sin(b.a) * L;
     const ty = -Math.cos(b.a) * L * 0.95;
     const cx = Math.sin(b.a * 0.55) * L * 0.6;
     const cy = -Math.cos(b.a * 0.55) * L * 0.75;
-    const bx = Math.sin(b.a) * bw;
+    const bx = Math.sin(b0.a) * bw;                 // the root, from the blade at rest
     ctx.moveTo(bx - bw, 0);
     ctx.quadraticCurveTo(cx - bw * 0.5, cy, tx, ty);
     ctx.quadraticCurveTo(cx + bw * 0.5, cy, bx + bw, 0);
@@ -962,6 +1026,7 @@ function paintPineapple(p) {
     }
     top = Math.min(top, fy - fr * 1.4);
   }
+  ctx.restore();
   return [s * 0.38, top];
 }
 
@@ -996,6 +1061,7 @@ const SPRAWL = (() => {
     a: -Math.PI / 2 + x * 1.5 + (rand() - 0.5) * 0.4, front: false }));
   front.forEach((x) => out.push({ x, y: 0.03 + rand() * 0.03, size: 0.15 + rand() * 0.03,
     a: -Math.PI / 2 + x * 2 + (rand() - 0.5) * 0.3, front: true }));
+  out.forEach((l, i) => { l.i = i; });
   return out;
 })();
 
@@ -1027,9 +1093,12 @@ function paintSprawl(p, species) {
     ctx.stroke();
   }
 
-  const leaves = sprout ? SPRAWL.filter((l) => Math.abs(l.x) < 0.2 && !l.front) : SPRAWL;
+  // The runners and the fruit lie on the earth and stay there; only the big
+  // leaves stood up on their stalks catch the wind, each on its own phase.
+  const leaves = (sprout ? SPRAWL.filter((l) => Math.abs(l.x) < 0.2 && !l.front) : SPRAWL)
+    .map((l) => ({ ...l, a: l.a + flutter(p, l.i, PLANT.flutter * 0.8) }));
   const k = sprout ? 0.55 : 1;
-  const base = (l) => [l.x * w * k, -l.y * h * k];
+  const base = (l) => [l.x * w * k + flutter(p, l.i + 3, PLANT.flutter) * l.y * h * k, -l.y * h * k];
   // leaf stalks
   ctx.strokeStyle = FARM_PALETTE.gourdShade;
   ctx.lineWidth = Math.max(0.6, w * 0.01);
@@ -1156,13 +1225,16 @@ function paintVine(p) {
   if (stage === 'sapling') {
     ctx.fillStyle = FARM_PALETTE.leafMid;
     ctx.beginPath();
-    addPoly(ctx, GRAPE_LEAF, 0, trunkTop, -Math.PI * 0.75, w * 0.24, 1);
-    addPoly(ctx, GRAPE_LEAF, 0, trunkTop * 0.65, -Math.PI * 0.2, w * 0.22, 1);
+    addPoly(ctx, GRAPE_LEAF, 0, trunkTop, -Math.PI * 0.75 + flutter(p, 0, PLANT.flutter), w * 0.24, 1);
+    addPoly(ctx, GRAPE_LEAF, 0, trunkTop * 0.65, -Math.PI * 0.2 + flutter(p, 1, PLANT.flutter), w * 0.22, 1);
     ctx.fill();
     return [w * 0.2, trunkTop];
   }
   const young = stage === 'young';
-  const leaves = young ? CANOPY.filter((l) => l.i % 2 === 1 && Math.abs(l.x) < 0.45) : CANOPY;
+  // The trellis and the old wood tied along it do not move; the leaves hanging
+  // off the bar do, each on its own stalk and its own phase.
+  const leaves = (young ? CANOPY.filter((l) => l.i % 2 === 1 && Math.abs(l.x) < 0.45) : CANOPY)
+    .map((l) => ({ ...l, a: l.a + flutter(p, l.i, PLANT.flutter * 1.2) }));
   const leafAt = (l, scale, dx, dy) => addPoly(ctx, GRAPE_LEAF, l.x * w + (dx || 0) * l.size * w,
     barY + l.y * h + (dy || 0) * l.size * w, l.a, l.size * w * scale, 1);
   for (const back of [true, false]) {
@@ -1194,18 +1266,22 @@ function paintVine(p) {
   if (stage === 'ripe') {
     const fr = w * 0.15;
     const bunches = [[-0.27, 0.22], [0.08, 0.28], [0.34, 0.2]];
-    ctx.strokeStyle = FARM_PALETTE.stemDark;
-    ctx.lineWidth = Math.max(0.6, w * 0.012);
-    ctx.beginPath();
-    for (const [x, y] of bunches) {
-      ctx.moveTo(x * w, barY + h * 0.06);
-      ctx.lineTo(x * w, barY + y * h - fr * 0.8);
-    }
-    ctx.stroke();
     bunches.forEach(([x, y], i) => {
+      // each bunch swings from where it hangs off the bar, stalk and all
+      ctx.save();
+      ctx.translate(x * w, barY + h * 0.06);
+      ctx.rotate(swingOf(p.tMs, p.motion, p.seed, i));
+      const drop = y * h - h * 0.06;
+      ctx.strokeStyle = FARM_PALETTE.stemDark;
+      ctx.lineWidth = Math.max(0.6, w * 0.012);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, drop - fr * 0.8);
+      ctx.stroke();
       // a bunch: a big grape and a smaller one tucked under it, both the real thing
-      fruitAt(ctx, level, x * w + fr * 0.25, barY + y * h + fr * 0.95, fr * 0.7, p.tMs, p.motion, p.seed, i * 2 + 1);
-      fruitAt(ctx, level, x * w, barY + y * h, fr, p.tMs, p.motion, p.seed, i * 2);
+      fruitAt(ctx, level, fr * 0.25, drop + fr * 0.95, fr * 0.7, p.tMs, p.motion, p.seed, i * 2 + 1);
+      fruitAt(ctx, level, 0, drop, fr, p.tMs, p.motion, p.seed, i * 2);
+      ctx.restore();
     });
   }
   return [w * 0.36, barY - h * 0.08];
@@ -1250,8 +1326,12 @@ export function paintTrellis(ctx, w, h) {
 
 /**
  * Paint a structure — 'pond', 'beehive' or 'compost' — standing on the origin
- * and fitting inside w × h·0.6. Same motion rule as the plants: the pond's
- * ripple and the bees' laps are decoration, and stop under reduced motion.
+ * inside a w × h budget. They live in the narrow nooks BETWEEN plots, drawn
+ * behind the plants either side, so each is built to read at about 26 × 48:
+ * taller than wide, with its silhouette up where the neighbours' leaves are not.
+ *
+ * Same motion rule as the plants: the pond's rings, the reeds, the bees' flight
+ * and the compost's warmth are decoration, and stop under reduced motion.
  *
  * opts: { tMs, motion, seed }
  */
@@ -1261,97 +1341,116 @@ export function paintStructure(ctx, kind, w, h, opts) {
   const seed = Number.isInteger(o.seed) ? Math.abs(o.seed) : 0;
   const motion = !!o.motion;
   ctx.save();
-  if (kind === 'pond') paintPond(ctx, w, h * 0.6, tMs, motion, seed);
-  else if (kind === 'beehive') paintHive(ctx, w, h * 0.6, tMs, motion, seed);
-  else if (kind === 'compost') paintCompost(ctx, w, h * 0.6);
+  if (kind === 'pond') paintPond(ctx, w, h, tMs, motion, seed);
+  else if (kind === 'beehive') paintHive(ctx, w, h, tMs, motion, seed);
+  else if (kind === 'compost') paintCompost(ctx, w, h, tMs, motion, seed);
   ctx.restore();
 }
 
+// A little round pool in a ring of stones, reeds and a cattail standing up
+// behind it — a pond seen from a step away, small enough for a nook.
 function paintPond(ctx, w, h, tMs, motion, seed) {
-  const rx = w * 0.44;
-  const ry = Math.min(h * 0.22, w * 0.14);
+  const rx = Math.min(w * 0.5, h * 0.36);
+  const ry = rx * 0.46;
   const cy = -ry * 1.05;
-  // reeds behind the water, at the back left and right
+  const p = { tMs, motion, seed };
+  // reeds behind the water: rooted at the back rim, nodding at the tips
   ctx.lineCap = 'round';
-  const reeds = [[-0.34, 0.72, -0.1], [-0.27, 0.58, 0.05], [-0.4, 0.48, -0.22], [0.33, 0.62, 0.1], [0.39, 0.46, 0.22]];
+  const reeds = [[-0.62, 0.62, -0.08], [-0.46, 0.8, 0.04], [-0.3, 0.52, -0.16], [0.5, 0.7, 0.1], [0.66, 0.48, 0.2]];
+  const tip = (x, t, lean, i) => {
+    const nod = lean + flutter(p, i, 0.12);
+    return [x * rx + nod * h * t * 0.5, cy - ry * 0.6 - h * t * 0.62];
+  };
   ctx.strokeStyle = FARM_PALETTE.reedDark;
-  ctx.lineWidth = Math.max(0.7, w * 0.014);
+  ctx.lineWidth = Math.max(0.7, rx * 0.06);
   ctx.beginPath();
-  for (const [x, t, lean] of reeds) {
-    ctx.moveTo(x * w, cy);
-    ctx.quadraticCurveTo(x * w, cy - h * t * 0.5, x * w + lean * h * 0.4, cy - h * t);
-  }
+  reeds.forEach(([x, t, lean], i) => {
+    const [tx, ty] = tip(x, t, lean, i);
+    ctx.moveTo(x * rx, cy - ry * 0.5);
+    ctx.quadraticCurveTo(x * rx, (cy + ty) / 2, tx, ty);
+  });
   ctx.stroke();
   ctx.fillStyle = FARM_PALETTE.reed;
   ctx.beginPath();
-  for (const [x, t, lean] of [[-0.31, 0.55, -0.35], [0.36, 0.45, 0.4], [-0.22, 0.38, 0.2]]) {
-    addLeaf(ctx, x * w, cy, h * t, w * 0.035, -Math.PI / 2 + lean);
+  for (const [x, t, lean, i] of [[-0.54, 0.5, -0.3, 5], [0.58, 0.42, 0.35, 6], [-0.38, 0.36, 0.2, 7]]) {
+    addLeaf(ctx, x * rx, cy - ry * 0.5, h * t * 0.6, rx * 0.12, -Math.PI / 2 + lean + flutter(p, i, 0.1));
   }
   ctx.fill();
   ctx.fillStyle = FARM_PALETTE.cattail;
   ctx.beginPath();
-  for (const [x, t, lean] of reeds.slice(0, 4)) {
-    if (t < 0.55) continue;
-    addEllipse(ctx, x * w + lean * h * 0.36, cy - h * t * 0.86, w * 0.016, h * 0.08);
-  }
+  reeds.forEach(([x, t, lean], i) => {
+    if (t < 0.6) return;
+    const [tx, ty] = tip(x, t, lean, i);
+    addEllipse(ctx, tx - (tx - x * rx) * 0.12, ty + h * 0.05, rx * 0.08, h * 0.045);
+  });
   ctx.fill();
-  // stone rim, water, deep middle, light near edge
+  // stone rim, water, deep middle
   ctx.fillStyle = FARM_PALETTE.stoneDark;
   ctx.beginPath();
-  addEllipse(ctx, 0, cy + ry * 0.12, rx * 1.08, ry * 1.18);
+  addEllipse(ctx, 0, cy + ry * 0.1, rx * 1.1, ry * 1.25);
   ctx.fill();
   ctx.fillStyle = FARM_PALETTE.water;
   ctx.beginPath();
-  addEllipse(ctx, 0, cy, rx, ry);
+  addEllipse(ctx, 0, cy, rx * 0.92, ry * 0.9);
   ctx.fill();
   ctx.fillStyle = FARM_PALETTE.waterDeep;
   ctx.beginPath();
-  addEllipse(ctx, rx * 0.05, cy - ry * 0.18, rx * 0.8, ry * 0.68);
+  addEllipse(ctx, rx * 0.06, cy - ry * 0.12, rx * 0.66, ry * 0.58);
   ctx.fill();
-  // a lily pad with its flower
+  // a lily pad with its flower, turning very slowly on the water
+  const turnPad = motion ? Math.sin(tMs / 9000 * TAU + seed) * 0.25 : 0;
   ctx.fillStyle = FARM_PALETTE.leafMid;
   ctx.beginPath();
-  ctx.moveTo(rx * 0.35, cy + ry * 0.1);
-  ctx.ellipse(rx * 0.35, cy + ry * 0.1, rx * 0.16, ry * 0.3, 0, 0.35, TAU - 0.15);
+  ctx.moveTo(rx * 0.38, cy + ry * 0.12);
+  ctx.ellipse(rx * 0.38, cy + ry * 0.12, rx * 0.2, ry * 0.34, 0, 0.35 + turnPad, TAU - 0.15 + turnPad);
   ctx.closePath();
   ctx.fill();
   ctx.fillStyle = FARM_PALETTE.lily;
   ctx.beginPath();
-  addFlower(ctx, rx * 0.3, cy + ry * 0.02, rx * 0.07, 1);
+  addFlower(ctx, rx * 0.33, cy + ry * 0.02, rx * 0.09, 1);
   ctx.fill();
-  // the shimmer: a fixed highlight, plus one ring spreading out when motion is on
+  // the shimmer: a fixed highlight, plus rings spreading out when motion is on
   ctx.strokeStyle = FARM_PALETTE.waterLight;
-  ctx.lineWidth = Math.max(0.6, w * 0.012);
+  ctx.lineWidth = Math.max(0.6, rx * 0.05);
   ctx.beginPath();
-  ctx.ellipse(-rx * 0.35, cy - ry * 0.1, rx * 0.28, ry * 0.35, 0, Math.PI * 1.1, Math.PI * 1.7);
+  ctx.ellipse(-rx * 0.38, cy - ry * 0.12, rx * 0.26, ry * 0.32, 0, Math.PI * 1.1, Math.PI * 1.7);
   ctx.stroke();
   if (motion) {
-    const t = ((tMs + seed * 397) % PLANT.rippleMs) / PLANT.rippleMs;
-    ctx.globalAlpha = 0.8 * (1 - t);
-    ctx.beginPath();
-    addEllipse(ctx, -rx * 0.2, cy + ry * 0.05, rx * (0.1 + 0.4 * t), ry * (0.1 + 0.4 * t));
-    ctx.stroke();
+    // Two rings half a cycle apart, each from a drop somewhere new on the water.
+    // A ring is born invisible and fades as it grows, so none of them pops.
+    for (let k = 0; k < 2; k++) {
+      const clock = (tMs + seed * 397) / PLANT.rippleMs + k * 0.5;
+      const n = Math.floor(clock);
+      const u = clock - n;
+      const jx = Math.sin((n + 1) * 12.9898 + seed + k * 3.1) * 0.5;
+      const jy = Math.sin((n + 1) * 78.233 + seed) * 0.3;
+      ctx.globalAlpha = 0.85 * Math.sin(u * Math.PI) * (1 - u);
+      ctx.beginPath();
+      addEllipse(ctx, rx * (-0.25 + jx * 0.5), cy + ry * jy * 0.4, rx * (0.08 + 0.42 * u), ry * (0.08 + 0.42 * u));
+      ctx.stroke();
+    }
     ctx.globalAlpha = 1;
   }
   // rim stones over the front edge
-  const stones = [[-0.9, 0.55, 0.12], [-0.62, 0.92, 0.14], [-0.28, 1.08, 0.13], [0.08, 1.1, 0.15], [0.44, 1.0, 0.13], [0.76, 0.76, 0.13], [0.98, 0.3, 0.1]];
+  const stones = [[-1.0, 0.25, 0.16], [-0.78, 0.8, 0.2], [-0.4, 1.08, 0.2], [0.02, 1.15, 0.21], [0.42, 1.05, 0.2], [0.78, 0.78, 0.19], [1.0, 0.22, 0.15]];
   ctx.fillStyle = FARM_PALETTE.stone;
   ctx.beginPath();
-  for (const [x, y, r] of stones) addEllipse(ctx, x * rx, cy + y * ry, r * rx, r * rx * 0.55);
+  for (const [x, y, r] of stones) addEllipse(ctx, x * rx, cy + y * ry, r * rx, r * rx * 0.6);
   ctx.fill();
   ctx.fillStyle = FARM_PALETTE.stoneLight;
   ctx.beginPath();
-  for (const [x, y, r] of stones) addEllipse(ctx, x * rx - r * rx * 0.25, cy + y * ry - r * rx * 0.2, r * rx * 0.5, r * rx * 0.22);
+  for (const [x, y, r] of stones) addEllipse(ctx, x * rx - r * rx * 0.25, cy + y * ry - r * rx * 0.22, r * rx * 0.5, r * rx * 0.24);
   ctx.fill();
 }
 
 // A straw skep on a little stand: coils stacked into a dome, each lit along
-// its top, with a dark doorway at the foot.
+// its top, with a dark doorway at the foot — and its bees, working the plots
+// either side, which is exactly what a hive in a nook is for.
 function paintHive(ctx, w, h, tMs, motion, seed) {
-  const bw = Math.min(w * 0.36, h * 0.42);           // half-width at the base
-  const standH = h * 0.12;
-  const domeH = h * 0.66;
-  groundShadow(ctx, bw * 1.3, h * 0.035);
+  const bw = Math.min(w * 0.42, h * 0.24);           // half-width at the base
+  const standH = h * 0.1;
+  const domeH = Math.min(h * 0.5, bw * 2.1);
+  groundShadow(ctx, bw * 1.3, h * 0.03);
   // the stand: a plank on two stumps
   ctx.fillStyle = FARM_PALETTE.woodDark;
   ctx.beginPath();
@@ -1360,9 +1459,9 @@ function paintHive(ctx, w, h, tMs, motion, seed) {
   ctx.fill();
   ctx.fillStyle = FARM_PALETTE.wood;
   ctx.beginPath();
-  ctx.rect(-bw * 1.2, -standH - h * 0.045, bw * 2.4, h * 0.045);
+  ctx.rect(-bw * 1.2, -standH - h * 0.04, bw * 2.4, h * 0.04);
   ctx.fill();
-  const y0 = -standH - h * 0.045;
+  const y0 = -standH - h * 0.04;
   const coils = 5;
   const halfAt = (t) => bw * Math.sqrt(Math.max(0, 1 - Math.pow(t, 2.2))) * (1 - 0.08 * t);
   // the dome in shade, then each coil as a lit band
@@ -1393,34 +1492,51 @@ function paintHive(ctx, w, h, tMs, motion, seed) {
     }
     ctx.fill();
   }
-  // the doorway
+  // the knob on top, and the doorway
+  ctx.fillStyle = FARM_PALETTE.hiveDark;
+  ctx.beginPath();
+  addEllipse(ctx, 0, y0 - domeH, bw * 0.16, coilH * 0.3);
+  ctx.fill();
   ctx.fillStyle = FARM_PALETTE.hiveHole;
   ctx.beginPath();
-  ctx.moveTo(-bw * 0.2, y0);
-  ctx.quadraticCurveTo(-bw * 0.2, y0 - coilH * 0.95, 0, y0 - coilH * 0.95);
-  ctx.quadraticCurveTo(bw * 0.2, y0 - coilH * 0.95, bw * 0.2, y0);
+  ctx.moveTo(-bw * 0.22, y0);
+  ctx.quadraticCurveTo(-bw * 0.22, y0 - coilH * 0.95, 0, y0 - coilH * 0.95);
+  ctx.quadraticCurveTo(bw * 0.22, y0 - coilH * 0.95, bw * 0.22, y0);
   ctx.closePath();
   ctx.fill();
-  // bees: a couple on laps of the skep when motion is on; one at the door when not
-  const r = Math.max(1.2, w * 0.03);
+  // Bees: three on long, lazy loops out over the neighbours and back, each on
+  // its own clock. A bee turning round narrows to nothing and widens facing
+  // the other way, rather than snapping about; its wings blur. Without motion,
+  // one bee sits at the door.
+  const r = Math.max(1.4, Math.min(w, h) * 0.06);
   if (motion) {
-    for (let i = 0; i < 2; i++) {
-      const a = ((tMs + seed * 211) / PLANT.beeMs + i * 0.5) * TAU * (i ? -1 : 1);
-      bee(ctx, Math.cos(a) * bw * 1.25, y0 - domeH * (0.55 + i * 0.25) + Math.sin(a * 2) * h * 0.08, r, (Math.cos(a) > 0) === !i);
+    for (let i = 0; i < 3; i++) {
+      const u = ((tMs + seed * 211) / (PLANT.beeMs * (1 + i * 0.27)) + i * 0.37) * TAU;
+      const reach = w * (0.9 + i * 0.25);
+      const x = Math.sin(u) * reach;
+      const y = y0 - domeH * (0.45 + i * 0.22) + Math.sin(u * 2 + i) * h * 0.08 + Math.sin(u * 5.3 + i) * h * 0.015;
+      const facing = Math.cos(u);                    // which way it is flying, −1..1
+      bee(ctx, x, y, r, facing, tMs + i * 37);
     }
   } else {
-    bee(ctx, bw * 0.34, y0 - coilH * 0.35, r, false);
+    bee(ctx, bw * 0.34, y0 - coilH * 0.35, r, -1, 0);
   }
 }
 
-function bee(ctx, x, y, r, flip) {
+// One bee at (x, y). `facing` −1..1 is its heading: the sign is the way it
+// faces and the size is how side-on it is, so a turn is a squeeze, not a flip.
+// `tWing` drives the wing blur (pass a constant to fold them).
+function bee(ctx, x, y, r, facing, tWing) {
+  const side = facing < 0 ? -1 : 1;
+  const squeeze = 0.35 + 0.65 * Math.min(1, Math.abs(facing));
   ctx.save();
   ctx.translate(x, y);
-  if (flip) ctx.scale(-1, 1);
-  ctx.globalAlpha = 0.8;
+  ctx.scale(side * squeeze, 1);
+  const beat = Math.sin((tWing || 0) / 28);
+  ctx.globalAlpha = 0.55 + 0.3 * beat;
   ctx.fillStyle = FARM_PALETTE.beeWing;
   ctx.beginPath();
-  addEllipse(ctx, -r * 0.2, -r * 0.9, r * 0.55, r * 0.7);
+  addEllipse(ctx, -r * 0.2, -r * (0.8 + 0.25 * beat), r * 0.55, r * (0.55 + 0.2 * beat));
   ctx.fill();
   ctx.globalAlpha = 1;
   ctx.fillStyle = FARM_PALETTE.bee;
@@ -1435,33 +1551,37 @@ function bee(ctx, x, y, r, flip) {
   ctx.restore();
 }
 
-function paintCompost(ctx, w, h) {
-  const bw = w * 0.72;
-  const bh = h * 0.5;
-  groundShadow(ctx, bw * 0.55, h * 0.03);
+// A slatted bin, taller than it is wide, heaped over the top with the farm's
+// peelings. With motion, the warmth of it rises off the heap in a slow wisp —
+// which is the whole of what compost does for the plants beside it.
+function paintCompost(ctx, w, h, tMs, motion, seed) {
+  const bw = Math.min(w * 0.86, h * 0.5);
+  const bh = h * 0.36;
+  groundShadow(ctx, bw * 0.6, h * 0.03);
   // the heap, poking up over the slats, with the odd peel in it
   ctx.fillStyle = FARM_PALETTE.humus;
   ctx.beginPath();
-  ctx.moveTo(-bw * 0.46, -bh * 0.9);
-  ctx.bezierCurveTo(-bw * 0.35, -bh * 1.55, bw * 0.3, -bh * 1.6, bw * 0.46, -bh * 0.9);
+  ctx.moveTo(-bw * 0.46, -bh * 0.95);
+  ctx.bezierCurveTo(-bw * 0.35, -bh * 1.45, bw * 0.3, -bh * 1.5, bw * 0.46, -bh * 0.95);
   ctx.closePath();
   ctx.fill();
   ctx.fillStyle = FARM_PALETTE.humusLight;
   ctx.beginPath();
-  addEllipse(ctx, -bw * 0.12, -bh * 1.3, bw * 0.18, bh * 0.1);
+  addEllipse(ctx, -bw * 0.12, -bh * 1.24, bw * 0.18, bh * 0.08);
   ctx.fill();
-  for (const [lv, x, y, a] of [[4, -0.22, 1.12, 0.4], [6, 0.12, 1.24, -0.3], [11, 0.3, 1.02, 0.2], [2, -0.02, 1.38, 0.9]]) {
+  for (const [lv, x, y, a] of [[4, -0.22, 1.12, 0.4], [6, 0.14, 1.22, -0.3], [11, 0.3, 1.04, 0.2], [2, -0.02, 1.32, 0.9]]) {
     ctx.fillStyle = FRUITS[lv - 1].color;
     ctx.beginPath();
-    addLeaf(ctx, x * bw, -y * bh, bw * 0.12, bw * 0.07, a);
+    addLeaf(ctx, x * bw, -y * bh, bw * 0.16, bw * 0.09, a);
     ctx.fill();
   }
-  // posts and three slats, each lit on top and shaded beneath
-  const slatH = bh * 0.26;
+  // posts and four slats, each lit on top and shaded beneath
+  const slats = 4;
+  const slatH = bh / (slats * 1.3 - 0.3);
   ctx.fillStyle = FARM_PALETTE.woodDark;
   ctx.beginPath();
-  ctx.rect(-bw / 2, -bh * 1.08, bw * 0.08, bh * 1.08);
-  ctx.rect(bw * 0.42, -bh * 1.08, bw * 0.08, bh * 1.08);
+  ctx.rect(-bw / 2, -bh * 1.1, bw * 0.1, bh * 1.1);
+  ctx.rect(bw * 0.4, -bh * 1.1, bw * 0.1, bh * 1.1);
   ctx.fill();
   ctx.fillStyle = FARM_PALETTE.humus;                 // the heap, between the slats
   ctx.beginPath();
@@ -1469,13 +1589,26 @@ function paintCompost(ctx, w, h) {
   ctx.fill();
   ctx.fillStyle = FARM_PALETTE.wood;
   ctx.beginPath();
-  for (let i = 0; i < 3; i++) ctx.rect(-bw * 0.48, -bh + i * slatH * 1.3, bw * 0.96, slatH);
+  for (let i = 0; i < slats; i++) ctx.rect(-bw * 0.48, -bh + i * slatH * 1.3, bw * 0.96, slatH);
   ctx.fill();
   ctx.fillStyle = FARM_PALETTE.woodLight;
   ctx.beginPath();
-  for (let i = 0; i < 3; i++) ctx.rect(-bw * 0.48, -bh + i * slatH * 1.3, bw * 0.96, slatH * 0.25);
-  ctx.rect(-bw / 2, -bh * 1.08, bw * 0.03, bh * 1.08);
+  for (let i = 0; i < slats; i++) ctx.rect(-bw * 0.48, -bh + i * slatH * 1.3, bw * 0.96, slatH * 0.28);
+  ctx.rect(-bw / 2, -bh * 1.1, bw * 0.03, bh * 1.1);
   ctx.fill();
+  if (motion) {
+    // two wisps, rising and widening, born and gone at nothing
+    ctx.fillStyle = FARM_PALETTE.steam;
+    for (let k = 0; k < 2; k++) {
+      const u = ((tMs + seed * 131) / 4200 + k * 0.5) % 1;
+      ctx.globalAlpha = 0.32 * Math.sin(u * Math.PI);
+      ctx.beginPath();
+      addEllipse(ctx, (k ? 0.12 : -0.14) * bw + Math.sin(u * 4 + k * 2) * bw * 0.12,
+        -bh * 1.35 - u * h * 0.4, bw * (0.1 + 0.14 * u), bw * (0.07 + 0.08 * u));
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
 }
 
 // ── the fit badge ──────────────────────────────────────────────────────────
@@ -1556,15 +1689,34 @@ function glintAt(ctx, x, y, size, tMs, motion) {
 // strawberries that blinks is the difference between a crop and a cast. The
 // synthetic id has to be stable per fruit per plot, or the whole hillside
 // blinks in lockstep on one frame and never again.
-function fruitAt(ctx, level, x, y, r, tMs, motion, seed, index) {
+//
+// `hang` is for fruit hanging off a stalk: it swings, gently, about the point
+// the stalk holds it — the plant stays put and the fruit says "pick me". Fruit
+// lying on the soil (a melon) or sitting up on a stalk (a pineapple) does not.
+function fruitAt(ctx, level, x, y, r, tMs, motion, seed, index, hang) {
   const worldR = radiusOf(level);
   const expression = expressionFor({ id: (seed || 0) * 13 + (index || 0) }, tMs || 0, !motion);
   ctx.save();
-  ctx.translate(x, y);
+  const swing = hang ? swingOf(tMs, motion, seed, index || 0) : 0;
+  if (swing) {
+    ctx.translate(x, y - r * 1.1);
+    ctx.rotate(swing);
+    ctx.translate(0, r * 1.1);
+  } else {
+    ctx.translate(x, y);
+  }
   const k = r / worldR;
   ctx.scale(k, k);
   paintFruit(ctx, level, worldR, { expression });
   ctx.restore();
+}
+
+// How far one hanging fruit is swung out right now, in radians. Its own phase
+// per fruit, so a laden tree sways like a laden tree and not like a mobile.
+function swingOf(tMs, motion, seed, index) {
+  if (!motion) return 0;
+  const a = (tMs || 0) / PLANT.fruitSwingMs * TAU + (seed || 0) * 0.9 + index * 1.9;
+  return (Math.sin(a) * 0.8 + Math.sin(a * 1.71 + index) * 0.2) * PLANT.fruitSwing;
 }
 
 // The tree's own blink, on a longer, lazier period than the fruit's — a tree is

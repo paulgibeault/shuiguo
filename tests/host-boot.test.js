@@ -14,8 +14,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bootGame } from './fake-dom.js';
 import { TUNING, RULES, FRIENDS, WHOLESALER, MAX_LEVEL, scoreOf } from '../js/constants.js';
-import { evaluateFarm, eachPlot, isRipe, harvest } from '../js/farm.js';
-import { tileGeom, forSaleBox, scrollToTerrace, maxScroll } from '../js/farm-layout.js';
+import { evaluateFarm, eachPlot, isRipe, harvest, addTerrace } from '../js/farm.js';
+import { tileGeom, plotGeom, tileAtPoint, forSaleBox, scrollToTerrace, maxScroll, NOOKS, nookExists, nookGeom } from '../js/farm-layout.js';
 
 // The farm is a tall world the canvas scrolls over. The fake canvas is 360×560
 // CSS px at a dpr of 1, which the farm fits at one world unit to the pixel, and
@@ -1078,6 +1078,83 @@ test('tapping a bare bed opens the picker; tapping a thirsty plant waters it out
   const tree = after.farm.terraces[0].plots.find((p) => p.kind === 'tree');
   assert.ok(tree.wateredUntilMs > 0, 'the tap did not water the tree');
   assert.notEqual(before, after);
+});
+
+// A farm of two shelves — the starter, and one just bought and still wild —
+// with a beehive in the drawer.
+async function twoShelfGame() {
+  const c = makeCampaign();
+  finishFirstRun(c, TUNING.firstRunFloor * 2);
+  buyFarm(c, Date.now());
+  c.crate = Object.create(null);
+  addTerrace(c.farm, Date.now());
+  c.kit.beehive = 1;
+  const booted = await bootGame({ state: { [CAMPAIGN_KEY]: packCampaign(c) } });
+  booted.$('play-campaign').fire('click');
+  booted.arcade.tick(1);
+  return booted;
+}
+
+test('tapping wild ground works it a step; the bulk verb works every tile at once', async () => {
+  const { $, arcade } = await twoShelfGame();
+  tapTile($, 1, 2, 2);
+  assert.equal($('plot').hidden, true, 'working the ground asked a question instead of just working it');
+  arcade.fire('suspend');
+  let farm = arcade.state.get(CAMPAIGN_KEY).farm;
+  assert.deepEqual(farm.terraces[1].ground, [0, 0, 1, 0, 0, 0]);
+  assert.equal($('work-all').hidden, false, 'six wild tiles and no bulk verb');
+  for (let i = 0; i < 3; i++) $('work-all').fire('click');
+  arcade.fire('suspend');
+  farm = arcade.state.get(CAMPAIGN_KEY).farm;
+  assert.deepEqual(farm.terraces[1].ground, [3, 3, 3, 3, 3, 3], 'three sweeps did not make the shelf');
+  assert.equal($('work-all').hidden, true);
+});
+
+test('a beehive is placed into a nook between tiles, and tapping it opens its own drawer', async () => {
+  const { $, arcade } = await twoShelfGame();
+  // a bare tilled tile on the starter shelf: its drawer offers the hive
+  const bare = [...Array(TUNING.tilesPerTerrace).keys()].find((col) => col !== TUNING.starterCropCol
+    && col !== TUNING.starterTreeCol && col !== TUNING.starterTreeCol + 1);
+  tapTile($, 0, bare, 2);
+  const row = $('plot-rows').children.find((el) => /beehive/i.test(el.querySelector('.row-name').textContent));
+  assert.ok(row, 'the drawer did not offer to place the beehive');
+  row.fire('click');
+  assert.equal($('move-banner').hidden, false, 'no banner saying what is being placed');
+  // tap a free nook on the new shelf
+  const k = [...Array(NOOKS).keys()].find((n) => nookExists(1, n));
+  const n = nookGeom(1, k);
+  tapWorld($, n.cx, n.groundY - 6, 2);
+  assert.equal($('move-banner').hidden, true, 'still placing after a tap on a free nook');
+  arcade.fire('suspend');
+  const saved = arcade.state.get(CAMPAIGN_KEY);
+  assert.equal(saved.farm.terraces[1].nooks[k], 'beehive');
+  assert.ok(!saved.kit.beehive, 'the hive is in the nook and still in the drawer');
+  assert.ok(saved.farm.terraces[1].plots.length === 0, 'the hive took a tile');
+  tapWorld($, n.cx, n.groundY - 6, 2);
+  assert.equal($('plot').hidden, false);
+  assert.match($('plot-title').textContent, /Beehive/);
+});
+
+// A tree's crown rises past its own shelf and over the one above. The fruit is
+// what the player reaches for, so a tap up there is a tap on the tree — it
+// picks the crop, rather than opening the drawer of the ground behind it.
+test('tapping the fruit high in a ripe tree picks it, even where the crown overlaps the shelf above', async () => {
+  const c = makeCampaign();
+  finishFirstRun(c, TUNING.firstRunFloor * 2);
+  buyFarm(c, Date.now());
+  c.crate = Object.create(null);
+  addTerrace(c.farm, Date.now());
+  const tree = c.farm.terraces[0].plots.find((p) => p.kind === 'tree');
+  tree.progressMs = 1e12;                       // restore caps it at ripe
+  const { $, arcade } = await bootGame({ state: { [CAMPAIGN_KEY]: packCampaign(c) } });
+  $('play-campaign').fire('click');
+  arcade.tick(1);
+  const g = plotGeom(0, tree.col, tree.span);
+  const y = g.groundY - g.h * 0.95;
+  assert.equal(tileAtPoint(g.cx, y, 2).ti, 1, 'this tap is not over the shelf above — the test proves nothing');
+  tapWorld($, g.cx, y, 2);
+  assert.equal($('plot').hidden, true, 'a tap on the fruit opened a drawer');
+  assert.notEqual($('crate-count').textContent, '0', 'a tap on the fruit did not pick it');
 });
 
 // ── suspend, resume, and the settings ──────────────────────────────────────

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LAYOUT, worldHeight, groundYOf, terraceGeom, tileW, tileGeom, plotGeom, tileAtPoint,
+  NOOKS, nookExists, nookGeom, nookAtPoint,
   forSaleBox, terracePriceBox, maxScroll, scrollToTerrace, streamXAt, streamRightAt, groundYAt, streamCrossing, tilesBeforeStream, streamWAt,
 } from '../js/farm-layout.js';
 import { WORLD, MAX_TERRACES, TUNING } from '../js/constants.js';
@@ -138,9 +139,30 @@ test('shelves follow the hill: they bow, and no two are cut the same', () => {
 });
 
 test('a tile is big enough to hit with a thumb on a phone', () => {
-  // 360 world units across a ~390 CSS px phone
+  // 360 world units across a ~390 CSS px phone. A tile owns half of each nook
+  // beside it, less what a beehive standing in that nook claims for its own tap.
   const cssPerUnit = 390 / WORLD.width;
-  assert.ok(tileW() * cssPerUnit >= 44, `a tile is ${(tileW() * cssPerUnit).toFixed(1)}px wide`);
+  const zone = tileW() + LAYOUT.tileGap - 2 * Math.max(0, LAYOUT.nookTap - LAYOUT.tileGap / 2);
+  assert.ok(zone * cssPerUnit >= 44, `a tile's tap zone is ${(zone * cssPerUnit).toFixed(1)}px wide`);
+  // and a thing in a nook is a target worth aiming at
+  assert.ok(2 * LAYOUT.nookTap * cssPerUnit >= 14);
+});
+
+test('nooks sit between their two tiles, never in the stream, and taps find them', () => {
+  for (let ti = 0; ti < MAX_TERRACES; ti++) {
+    const s = streamCrossing(ti);
+    for (let k = 0; k < NOOKS; k++) {
+      if (!nookExists(ti, k)) continue;
+      const n = nookGeom(ti, k);
+      const a = tileGeom(ti, k), b = tileGeom(ti, k + 1);
+      assert.ok(n.cx > a.x + a.w && n.cx < b.x, `terrace ${ti} nook ${k} is not between its tiles`);
+      assert.ok(n.cx < s.lo || n.cx > s.hi, `terrace ${ti} nook ${k} is in the stream`);
+      assert.deepEqual(nookAtPoint(n.cx + 2, n.groundY - 6, MAX_TERRACES, LAYOUT.nookTap), { ti, k });
+    }
+  }
+  // a tap in the middle of a tile is not a nook tap
+  const t = tileGeom(3, 2);
+  assert.equal(nookAtPoint(t.cx, t.groundY - 6, MAX_TERRACES, LAYOUT.nookTap), null);
 });
 
 test('a two-tile plot spans both tiles and the gap between them', () => {

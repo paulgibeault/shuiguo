@@ -908,18 +908,24 @@ export function paintStream(ctx, th, tMs, motion, view) {
     ctx.fill();
   }
   if (motion && LAKE.y - LAKE.ry < y1 && LAKE.y > y0) {
-    // the lake's shimmer: two glints drifting slowly along its open water
+    // the lake's shimmer: two glints drifting slowly along its open water,
+    // each fading up from nothing and back, so neither pops in at the end
     const u = ((tMs || 0) % 9000) / 9000;
+    ctx.save();
     ctx.strokeStyle = th.lakeSheen;
     ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (const off of [0, 0.5]) {
+    ctx.lineCap = 'round';
+    for (const [k, off] of [0, 0.5].entries()) {
       const f = (u + off) % 1;
       const gx = LAKE.x - LAKE.rx * 0.6 + f * LAKE.rx * 1.2;
-      ctx.moveTo(gx, LAKE.y - 3.5);
-      ctx.lineTo(gx + 7, LAKE.y - 3.5);
+      const gy = LAKE.y - 3.5 + k * 2.2;
+      ctx.globalAlpha = Math.sin(f * Math.PI);
+      ctx.beginPath();
+      ctx.moveTo(gx, gy);
+      ctx.lineTo(gx + 4 + 4 * Math.sin(f * Math.PI), gy);
+      ctx.stroke();
     }
-    ctx.stroke();
+    ctx.restore();
   }
 
   // pebbles along both banks, two-tone
@@ -945,23 +951,39 @@ export function paintStream(ctx, th, tMs, motion, view) {
   ctx.stroke();
 
   if (!motion) return;
-  const u = ((tMs % FARM_ART.shimmerMs) / FARM_ART.shimmerMs);
+  // Glints riding the current down each open stretch. Three a stretch, each
+  // stretch on its own phase so the mountain does not pulse in unison, each
+  // glint swelling in and fading out over its run rather than appearing at the
+  // top and vanishing at the bottom, and each drifting across the current a
+  // little as it goes. Batched into three alpha levels: three strokes, however
+  // many terraces are in view.
+  const span = LAYOUT.bandH - LAYOUT.wallH - 18;
+  ctx.save();
   ctx.strokeStyle = th.shimmer;
   ctx.lineWidth = 1.6;
   ctx.lineCap = 'round';
-  ctx.beginPath();
-  for (let i = 0; i < MAX_TERRACES; i++) {
-    const g = groundYOf(i);
-    for (const off of [0, 0.5]) {
-      const y = g + LAYOUT.wallH + 8 + ((u + off) % 1) * (LAYOUT.bandH - LAYOUT.wallH - 18);
-      if (y < y0 || y > y1) continue;
-      const x = streamXAt(y), w = streamWAt(y);
-      ctx.moveTo(x + w * 0.3, y);
-      ctx.lineTo(x + w * 0.62, y + 2);
+  for (const [band, alpha] of [[0, 0.35], [1, 0.7], [2, 1]]) {
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    for (let i = 0; i < MAX_TERRACES; i++) {
+      const g = groundYOf(i);
+      const phase = (i * 0.379) % 1;
+      for (let k = 0; k < 3; k++) {
+        const f = ((tMs / FARM_ART.shimmerMs) * (1 + k * 0.13) + phase + k / 3) % 1;
+        const lit = Math.sin(f * Math.PI);
+        if (Math.min(2, Math.floor(lit * 3)) !== band) continue;
+        const y = g + LAYOUT.wallH + 8 + f * span;
+        if (y < y0 || y > y1) continue;
+        const x = streamXAt(y), w = streamWAt(y);
+        const across = 0.24 + k * 0.1 + 0.08 * Math.sin(f * 3 + i + k * 2.1);
+        const len = w * (0.2 + 0.18 * lit);
+        ctx.moveTo(x + w * across, y);
+        ctx.lineTo(x + w * across + len, y + 2);
+      }
     }
+    ctx.stroke();
   }
-  ctx.stroke();
-  ctx.lineCap = 'butt';
+  ctx.restore();
 }
 
 /**
@@ -1193,25 +1215,38 @@ function paintCrossing(ctx, th, c, opts) {
   span(gy, foot, 0.4);
   ctx.fill();
 
-  // streaks running down the fall
+  // Streaks running down the fall. Each fall keeps its own time, so the
+  // mountain's falls are not one metronome; each streak ACCELERATES (water
+  // falls, it does not slide), stretches as it speeds up, and fades in at the
+  // lip and out into the foam, so none of them blinks into being.
+  const fh = foot - gy;
+  const own = (gy * 0.0137) % 1;
+  ctx.save();
   ctx.strokeStyle = th.foam;
   ctx.lineWidth = 1.1;
-  ctx.beginPath();
-  const run = (t / 700) % 1;
-  const fh = foot - gy;
-  for (let k = 0; k < 4; k++) {
-    const y = gy + 2 + ((k * 0.37 + run) % 1) * (fh - 9);
+  ctx.lineCap = 'round';
+  for (let k = 0; k < 5; k++) {
+    const f = ((t / (640 + k * 37)) + own + k * 0.29) % 1;
+    const fall = f * f;
+    const y = gy + 1 + fall * (fh - 8);
     const p = banks.find((b) => b.y >= y) || base;
-    const sx = p.l + 3 + k * (p.r - p.l - 6) / 3;
+    const sx = p.l + 2.5 + ((k * 0.43) % 1) * (p.r - p.l - 5);
+    ctx.globalAlpha = motion ? Math.sin(f * Math.PI) * 0.95 : 0.8;
+    ctx.beginPath();
     ctx.moveTo(sx, y);
-    ctx.lineTo(sx, y + 7);
+    ctx.lineTo(sx, y + 2.5 + fall * 6);
+    ctx.stroke();
   }
-  ctx.stroke();
+  ctx.restore();
 
-  // white water where it lands (none strung along the lip: that reads as a weir)
+  // white water where it lands (none strung along the lip: that reads as a
+  // weir), boiling gently when there is motion
   ctx.fillStyle = th.foam;
   ctx.beginPath();
-  for (const s of pool.splash) blob(ctx, s.x, s.y, s.r * 1.4, s.r);
+  pool.splash.forEach((s, k) => {
+    const boil = motion ? 1 + 0.18 * Math.sin(t / 260 + k * 1.9 + own * 6) : 1;
+    blob(ctx, s.x, s.y, s.r * 1.4 * boil, s.r * boil);
+  });
   ctx.fill();
 
   // a loose pebble on each outer flank
@@ -1223,15 +1258,20 @@ function paintCrossing(ctx, th, c, opts) {
   }
 
   if (motion) {
-    // a glint drifting slowly across the still water below the splash
-    const u = (t % 5200) / 5200;
+    // a glint drifting slowly across the still water below the splash, fading
+    // in and out as it goes rather than jumping back to where it started
+    const u = ((t / 5200) + own) % 1;
     const gx = pool.cx - pool.halfW * 0.55 + u * pool.halfW * 0.9;
+    ctx.save();
+    ctx.globalAlpha = Math.sin(u * Math.PI);
     ctx.strokeStyle = th.shimmer;
     ctx.lineWidth = 1.2;
+    ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(gx, pool.cy + pool.halfH * 0.45);
-    ctx.lineTo(gx + 5, pool.cy + pool.halfH * 0.45);
+    ctx.lineTo(gx + 3 + 3 * Math.sin(u * Math.PI), pool.cy + pool.halfH * 0.45);
     ctx.stroke();
+    ctx.restore();
   }
 }
 
@@ -1638,12 +1678,18 @@ export function paintFog(ctx, th, tMs, motion, view) {
     ctx.fillRect(SPAN_L, -40, SPAN_R - SPAN_L, 80);
     ctx.globalAlpha = 0.8;
     ctx.fillStyle = puff;
-    for (const [at, dy, rx, ry] of FOG_PUFFS) {
+    for (const [j, [at, dy, rx, ry]] of FOG_PUFFS.entries()) {
       ctx.save();
-      // each puff lies along the wall it hangs under, not on a ruled line
+      // each puff lies along the wall it hangs under, not on a ruled line, and
+      // keeps its own slow time — it drifts a little out of step with its
+      // neighbours and swells and thins as it goes, so the bank of fog moves
+      // like weather rather than sliding across like a stage flat
       const px = at * W;
-      ctx.translate(px + drift * (k % 2 ? -1 : 1), dy + groundYAt(FOG_AT[k], px) - groundYOf(FOG_AT[k]));
-      ctx.scale(rx, ry);
+      const own = motion ? ((tMs || 0) / FARM_ART.fogDriftMs) * Math.PI * 2 + j * 1.3 + k * 2.1 : 0;
+      const sway = motion ? Math.sin(own * 0.7) * FARM_ART.fogDrift * 0.35 : 0;
+      const swell = motion ? 1 + 0.08 * Math.sin(own * 1.3 + 0.5) : 1;
+      ctx.translate(px + drift * (k % 2 ? -1 : 1) + sway, dy + groundYAt(FOG_AT[k], px) - groundYOf(FOG_AT[k]));
+      ctx.scale(rx * swell, ry * (2 - swell));
       ctx.beginPath();
       ctx.arc(0, 0, 1, 0, Math.PI * 2);
       ctx.fill();
@@ -1667,8 +1713,9 @@ export function paintFireflies(ctx, th, tMs, motion, view) {
     if (!inView(view, f.y - f.ry - 4, f.y + f.ry + 4)) continue;
     const u = (tMs / f.ms) * Math.PI * 2 + f.phase;
     // a lazy figure-of-eight: the vertical runs at half the horizontal rate
-    const x = f.x + Math.sin(u) * f.rx;
-    const y = f.y + Math.sin(u * 0.5) * f.ry;
+    // with a little wander on top, so the loop never quite closes
+    const x = f.x + Math.sin(u) * f.rx + Math.sin(u * 2.7 + f.phase) * f.rx * 0.18;
+    const y = f.y + Math.sin(u * 0.5) * f.ry + Math.sin(u * 3.1 + f.phase * 1.7) * 1.5;
     const lit = 0.5 + 0.5 * Math.sin((tMs / f.blinkMs) * Math.PI * 2 + f.phase * 2.3);
     ctx.globalAlpha = 0.12 + 0.62 * lit * lit;
     ctx.beginPath();
@@ -1701,11 +1748,21 @@ export function paintLanterns(ctx, th, tMs, motion) {
       ctx.fillRect(s.x - 1, s.y - 12, 2, ROAD_Y + 2 - (s.y - 12));
       ctx.fillRect(s.x - 1, s.y - 12, 7, 1.6);
     }
-    const sway = motion ? Math.sin(tMs / 1500 + i * 2.1) * 0.5 : 0;
-    const x = s.x + (s.post ? 5 : 0) + sway;
-    glow(ctx, th, 'lantern', th.lanternGlow, x, s.y, pool);
+    // A lantern hangs from a hook and swings about it — a pendulum, not a
+    // slide — and its flame breathes a little, which the pool of light follows.
+    const swing = motion ? Math.sin(tMs / 1500 + i * 2.1) * 0.07 + Math.sin(tMs / 610 + i) * 0.015 : 0;
+    const hookX = s.x + (s.post ? 5 : 0);
+    const hookY = s.y - 10.5;
+    const x = hookX - Math.sin(swing) * 10.5;
+    const flicker = motion ? 0.9 + 0.06 * Math.sin(tMs / 170 + i * 3) + 0.04 * Math.sin(tMs / 53 + i) : 1;
     ctx.save();
-    ctx.translate(x, s.y);
+    ctx.globalAlpha = flicker;
+    glow(ctx, th, 'lantern', th.lanternGlow, x, s.y, pool);
+    ctx.restore();
+    ctx.save();
+    ctx.translate(hookX, hookY);
+    ctx.rotate(swing);
+    ctx.translate(0, 10.5);
     ctx.fillStyle = th.lantern;
     ctx.beginPath();
     ctx.ellipse(0, 0, 5, 7, 0, 0, Math.PI * 2);

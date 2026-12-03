@@ -66,6 +66,7 @@ test('everything the shop sells is opened by exactly one rank on the ladder', ()
   for (let i = 1; i < MAX_TERRACES; i++) assert.equal(seen.get(`terrace:${i}`), rankForTerrace(i));
   for (const kind of STRUCTURE_KINDS) assert.equal(seen.get(`structure:${kind}`), rankForStructure(kind));
   assert.equal(seen.get('sprinkler:sprinkler'), rankForEquipment('sprinkler'));
+  assert.equal(seen.get('channel:channel'), rankForEquipment('channel'));
   assert.equal(seen.get('irrigation:irrigation'), rankForEquipment('irrigation'));
   for (const r of seen.values()) assert.ok(r >= 1 && r <= MAX_RANK, 'something unlocks off the ladder');
 });
