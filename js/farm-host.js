@@ -30,7 +30,7 @@
 // date against wall time first, which is what makes closing the app for a week
 // cost nothing and why this file never schedules anything but its own repaint.
 
-import { WORLD, TUNING, FRUITS, MAX_LEVEL, STRUCTURES, STRUCTURE_KINDS, isStructure, spanOf } from './constants.js';
+import { WORLD, TUNING, FRUITS, MAX_LEVEL, STRUCTURES, STRUCTURE_KINDS, isStructure, spanOf, farmOf, radiusOf } from './constants.js';
 import {
   evaluateFarm, eachPlot, plotAt, isRipe, isPlant, progressOf, needsWater,
   msUntilNextRipe, msUntilRipeAt, soonestRipening, anchorFor,
@@ -42,8 +42,11 @@ import {
 } from './farm.js';
 import {
   fitOf, gradeInfo, likesOf, moistureAt, moistureFor, altitudeOf,
-  ALTITUDE_NAMES, MOISTURE_NAMES,
+  ALTITUDE_NAMES, MOISTURE_NAMES, ALTITUDES, MOISTURES,
 } from './terrain.js';
+import { paintKitIcon } from './kit-art.js';
+import { withChip, paintChip } from './chips.js';
+import { paintFruit } from './fruit-art.js';
 import { paintRoughGround, paintStone, paintChannel, paintSluice, paintNookTarget } from './ground-art.js';
 import {
   spend, seedCount, takeSeed, addSeeds, harvestInto, crateSize,
@@ -119,6 +122,18 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   let lastFrame = null;
   let pan = null;                     // { t0, from, to } while the opening pan runs
   let live = false;
+  // The little ceremonies: a sparkle running along a shelf that just got
+  // something installed on it, and the pictures of what a new rank opened,
+  // rising over the farm.
+  const sweeps = [];                  // { ti, t0, ms }
+  const unlockFlights = [];           // { keys, t0 }
+  // What the last rank-up opened, as unlocksAt keys ('structure:beehive',
+  // 'seed:4', 'channel:channel' …): those items wear a "new" sparkle in the
+  // shop this session, and the Shop button a dot until the shop is opened.
+  const fresh = new Set();
+  // Pictures in the drawers, painted once their sheet is actually visible (a
+  // display:none canvas measures 0). holder id → [{ el, paint }]
+  const art = new Map();
 
   const ctx = canvas.getContext('2d');
 
@@ -146,7 +161,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
 
   function cameraY(tMs) {
     if (pan) {
-      const u = (tMs - pan.t0) / PAN_MS;
+      const u = (tMs - pan.t0) / (pan.ms || PAN_MS);
       if (u >= 1) { scrollY = pan.to; pan = null; }
       else if (u > 0) {
         const e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;   // ease in-out
@@ -261,12 +276,106 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       }
     }
 
+    drawSweeps(tMs, motion);
     pruneEffects(fx, tMs);
     drawPour(tMs);
     paintFog(ctx, th, tMs, motion, view);
     paintFireflies(ctx, th, tMs, motion, view);
     paintLanterns(ctx, th, tMs, motion, view);
     drawFloats(tMs, settings);
+    drawUnlockFlights(tMs, camY, motion);
+  }
+
+  // A run of sparkles along a shelf's row of tiles, out from the stream: the
+  // channel filling, the sprinkler's pipe going in, the new terrace being
+  // pegged out. Under reduced motion there is no run — the thing is simply
+  // there, and its float says so.
+  function drawSweeps(tMs, motion) {
+    for (let i = sweeps.length - 1; i >= 0; i--) {
+      const s = sweeps[i];
+      const u = (tMs - s.t0) / s.ms;
+      if (u >= 1 || !motion) { sweeps.splice(i, 1); continue; }
+      if (u < 0) continue;
+      const a = tileGeom(s.ti, 0), b = tileGeom(s.ti, COLS - 1);
+      const x0 = a.x, x1 = b.x + b.w;
+      const head = x0 + (x1 - x0) * Math.min(1, u * 1.25);
+      for (let k = 0; k < 7; k++) {
+        const x = head - k * 9;
+        if (x < x0) break;
+        const y = groundYAt(s.ti, x) - LAYOUT.setback - 8 - Math.sin((x - x0) / 11 + k) * 3;
+        ctx.globalAlpha = (1 - k / 7) * (1 - Math.max(0, u - 0.8) / 0.2);
+        sparkleAt(x, y, 3.6 - k * 0.35);
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function sparkleAt(x, y, r) {
+    ctx.fillStyle = '#ffd97a';
+    ctx.beginPath();
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2, b = a + Math.PI / 4;
+      ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+      ctx.lineTo(x + Math.cos(b) * r * 0.28, y + Math.sin(b) * r * 0.28);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // What a new rank opened, as pictures: each pops in under the "Rank N!"
+  // float, one after another, holds, and drifts up and away. The seed is the
+  // real fruit and the kit is its own painting — the same pictures the shop
+  // will show them under, so the player recognises them there.
+  function drawUnlockFlights(tMs, camY, motion) {
+    for (let i = unlockFlights.length - 1; i >= 0; i--) {
+      const f = unlockFlights[i];
+      const life = 3400;
+      const u = (tMs - f.t0) / life;
+      if (u >= 1) { unlockFlights.splice(i, 1); continue; }
+      if (u < 0) continue;
+      const n = f.keys.length;
+      const gap = Math.min(64, (LAYOUT.width - 40) / Math.max(1, n));
+      f.keys.forEach((key, j) => {
+        const local = Math.max(0, Math.min(1, (u - 0.12 * j / Math.max(1, n)) / 0.9));
+        if (local <= 0) return;
+        const pop = local < 0.12 ? local / 0.12 : 1;
+        const scale = motion ? 0.6 + 0.4 * Math.min(1, pop * 1.15) : 1;
+        const rise = motion ? Math.max(0, local - 0.7) * 60 : 0;
+        const alpha = local > 0.8 ? (1 - local) / 0.2 : Math.min(1, pop * 1.5);
+        const x = LAYOUT.width / 2 + (j - (n - 1) / 2) * gap;
+        const y = camY + viewH * 0.35 + 52 - rise;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.translate(x, y);
+        ctx.scale(scale, scale);
+        ctx.fillStyle = 'rgba(47, 38, 25, 0.82)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffd97a';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        if (key.startsWith('seed:')) {
+          const level = Number(key.slice(5));
+          const r = radiusOf(level);
+          const k = 13 / r;
+          ctx.translate(0, 2);
+          ctx.scale(k, k);
+          paintFruit(ctx, level, r);
+        } else {
+          ctx.translate(0, 25 * 0.12);
+          paintKitIcon(ctx, iconOfUnlock(key), 46);
+        }
+        ctx.restore();
+      });
+    }
+  }
+
+  function iconOfUnlock(key) {
+    const [type, k] = key.split(':');
+    if (type === 'structure') return k;
+    if (type === 'terrace') return 'terrace';
+    return k;                        // channel, sprinkler, irrigation
   }
 
   // One shelf's ground and everything standing on it, back to front: the
@@ -471,15 +580,18 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   // A puff of earth (and for a stone, a few chips of it) off a worked tile.
   // Same droplet machinery as the pour, in the ground's own colours.
   function puff(ti, col, stone) {
+    const t = tileGeom(ti, col);
+    burst(t.cx, t.baseY - LAYOUT.soilH, stone ? ['#a59c8b', '#7b7366', '#cbc3b1'] : ['#9a7551', '#7a5c3c', '#c9b48a']);
+  }
+
+  function burst(x, y, colors, n = 12, speed = 26) {
     if (getSettings().reducedMotion) return;
     const t0 = performance.now();
-    const t = tileGeom(ti, col);
-    const colors = stone ? ['#a59c8b', '#7b7366', '#cbc3b1'] : ['#9a7551', '#7a5c3c', '#c9b48a'];
-    for (let i = 0; i < 12; i++) {
-      const a = -Math.PI * (0.15 + 0.7 * (i / 11));
-      const sp = 26 + (i * 37 % 19);
+    for (let i = 0; i < n; i++) {
+      const a = -Math.PI * (0.15 + 0.7 * (i / (n - 1)));
+      const sp = speed + (i * 37 % 19);
       fx.droplets.push({
-        x: t.cx + (i % 5 - 2) * 3, y: t.baseY - LAYOUT.soilH,
+        x: x + (i % 5 - 2) * 3, y,
         vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
         r: 0.9 + (i % 3) * 0.45,
         color: colors[i % 3],
@@ -683,6 +795,12 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
 
   function celebrateRank(rank) {
     const info = rankInfo(rank);
+    const keys = unlocksAt(rank).map((u) => `${u.type}:${u.key}`);
+    for (const k of keys) fresh.add(k);
+    if (keys.length) {
+      unlockFlights.push({ keys, t0: performance.now() + 500 });
+      $('to-shop').classList.add('fresh');
+    }
     sfx('terrace-fanfare');
     fx.floats.push({
       x: LAYOUT.width / 2, y: (scrollY ?? 0) + viewH * 0.35, t0: performance.now(), life: FX.floatMs * 2.6,
@@ -693,6 +811,43 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       el.classList.remove('flash');
       void el.offsetWidth;
       el.classList.add('flash');
+    }
+  }
+
+  // ── paying ─────────────────────────────────────────────────────────────
+  // Every purchase on the farm goes through here, so every one of them is
+  // FELT: the coin sound, the cash figure ticking with a flash, and the price
+  // drifting off it. Returns false (and does nothing) if it cannot be paid.
+  function pay(c, price) {
+    if (!spend(c, price)) return false;
+    sfx('coin');
+    const el = $('farm-cash');
+    el.textContent = money(c.cash);
+    el.classList.remove('spent');
+    void el.offsetWidth;
+    el.classList.add('spent');
+    fx.floats.push({
+      x: LAYOUT.width * 0.16, y: (scrollY ?? 0) + 16, t0: performance.now(), life: FX.floatMs * 1.1,
+      text: `−${money(price)}元`, scale: 0.9, color: '#f0a08f',
+    });
+    return true;
+  }
+
+  // Bring a shelf into view and run the sparkle along it — what an install
+  // looks like.
+  function showOff(ti, label) {
+    const to = scrollToTerrace(ti, viewH);
+    if (!getSettings().reducedMotion && scrollY != null && Math.abs(to - scrollY) > 4) {
+      pan = { t0: performance.now(), from: scrollY, to, ms: 700 };
+      scrollY = to;
+    } else scrollY = to;
+    sweeps.push({ ti, t0: performance.now() + 450, ms: 1100 });
+    if (label) {
+      const t = tileGeom(ti, 2);
+      fx.floats.push({
+        x: LAYOUT.width / 2, y: t.baseY - 40, t0: performance.now() + 450, life: FX.floatMs * 1.5,
+        text: label, scale: 1.15, color: '#ffd97a',
+      });
     }
   }
 
@@ -794,6 +949,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     showSheet('plot');
     const s = STRUCTURES[kind];
     $('plot-title').textContent = `${s.name} ${s.hanzi}`;
+    $('plot-spot').hidden = true;
     const helps = [plotAt(c.farm, ti, k), plotAt(c.farm, ti, k + 1)].filter(Boolean)
       .map((p) => FRUITS[p.level - 1].name.toLowerCase());
     $('plot-note').textContent = `${s.note}. ${helps.length
@@ -802,11 +958,11 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     $('plot-seeds').textContent = '';
     rows($('plot-rows'), [
       {
-        label: 'Move it', hanzi: '移动', price: null, can: true, note: 'To any free nook on the mountain',
+        label: 'Move it', hanzi: '移动', price: null, can: true, note: 'To any free nook on the mountain', icon: 'move',
         go: () => startPlacing(kind, ti, k),
       },
       {
-        label: 'Take it up', hanzi: '收起', price: null, can: true, note: 'Back in the drawer',
+        label: 'Take it up', hanzi: '收起', price: null, can: true, note: 'Back in the drawer', icon: 'dig',
         go: () => {
           const got = takeStructure(c.farm, ti, k, wallNow());
           if (got) addKit(c, got, 1);
@@ -817,6 +973,133 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
         },
       },
     ]);
+  }
+
+  // ── the spot panel ─────────────────────────────────────────────────────
+  // What the plot sheet used to say in a sentence — "★☆☆☆ Poor spot: Valley ·
+  // Wet soil. Likes hillside, dry soil. Bears 5, grows ×0.89 (variety +5%)" —
+  // drawn instead: the plant as it stands, how far along it is, and two
+  // three-step gauges, altitude and soil, with a dot on where it IS and a heart
+  // on what it LIKES. A poor spot is a dot and a heart two cells apart; nobody
+  // has to read "Valley" against "hillside" to see that.
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function gauge(icon, scale, here, likes, labels, names) {
+    const g = el('div', 'gauge');
+    g.appendChild(el('span', 'gauge-icon', icon));
+    scale.forEach((step, i) => {
+      const cls = ['gauge-cell'];
+      if (step === here) cls.push('here');
+      if (likes === step) cls.push('likes');
+      if (likes === 'any') cls.push('likes-any');
+      const cell = el('span', cls.join(' '), labels[i]);
+      cell.setAttribute('title', names[i]);
+      g.appendChild(cell);
+    });
+    return g;
+  }
+
+  function buildSpot(c, ti, col, plot) {
+    const box = $('plot-spot');
+    box.textContent = '';
+    box.hidden = false;
+    art.set('plot-spot', []);
+    const terrace = c.farm.terraces[ti];
+    const at = plot ? plot.col : col;
+    const span = plot ? plot.span : 1;
+    const altitude = altitudeOf(ti);
+    const moisture = moistureFor(terrace, ti, at, span);
+    const likes = plot ? farmOf(plot.level) : null;
+    const now = wallNow();
+
+    const portrait = el('canvas', 'spot-art');
+    portrait.setAttribute('role', 'img');
+    withArt('plot-spot', portrait, (cv) => paintPortrait(cv, c, ti, at, plot));
+    const body = el('div', 'spot-body');
+
+    if (plot) {
+      const fit = fitOf(c.farm, ti, plot.col, plot.level, plot);
+      const info = gradeInfo(fit.grade);
+      const left = msUntilRipeAt(c.farm, ti, plot.col, now);
+      const ripe = isRipe(plot);
+      const dry = needsWater(c.farm, ti, plot.col, now);
+      const status = el('div', `spot-status${ripe ? ' ripe' : dry ? ' dry' : ''}`);
+      status.appendChild(el('span', 'spot-time', ripe ? '✨ Ripe' : dry || left == null ? '💧 Thirsty' : `⏱ ${countdown(left)}`));
+      const bar = el('span', 'spot-bar');
+      const fill = el('i');
+      fill.style.width = `${Math.round(progressOf(plot) * 100)}%`;
+      bar.appendChild(fill);
+      status.appendChild(bar);
+      body.appendChild(status);
+      const grade = el('div', `spot-grade g${fit.grade + 2}`);
+      grade.appendChild(el('span', 'spot-stars', STARS(info.stars)));
+      grade.appendChild(el('span', 'spot-grade-name', `${info.name} ${info.hanzi}`));
+      body.appendChild(grade);
+      body.appendChild(gauge('⛰', ALTITUDES, altitude, likes.alt, ['谷', '腰', '高'], ['Valley', 'Hillside', 'Ridge']));
+      body.appendChild(gauge('💧', MOISTURES, moisture, likes.water, ['干', '润', '湿'], ['Dry', 'Damp', 'Wet']));
+      // what it bears and how fast, and who is helping
+      const yields = el('div', 'spot-yield');
+      const chip = el('canvas', 'spot-fruit');
+      withArt('plot-spot', chip, (cv) => paintChip(cv, plot.level, 0.32));
+      yields.appendChild(chip);
+      yields.appendChild(el('b', null, `×${fit.yield}`));
+      yields.appendChild(el('span', `spot-speed${fit.speed >= 1 ? ' up' : ' down'}`, `${fit.speed >= 1 ? '▲' : '▼'} ${Math.round(fit.speed * 100)}% speed`));
+      const helpers = [];
+      if (fit.bees) helpers.push(['beehive', `+${Math.round(TUNING.beeYieldBonus * 100)}%`]);
+      if (fit.compost) helpers.push(['compost', `+${Math.round(TUNING.compostSpeed * 100)}%`]);
+      if (terrace.channel && terrace.channelOpen) helpers.push(['channel', '💧']);
+      for (const [key, text] of helpers) {
+        const badge = el('span', 'spot-badge');
+        const pic = el('canvas', 'badge-art');
+        withArt('plot-spot', pic, iconPainter(key));
+        badge.append(pic, el('span', null, text));
+        yields.appendChild(badge);
+      }
+      if (fit.variety) yields.appendChild(el('span', 'spot-badge text', `🌱 +${fit.variety * Math.round(TUNING.varietySpeed * 100)}%`));
+      body.appendChild(yields);
+      portrait.setAttribute('aria-label', FRUITS[plot.level - 1].name);
+    } else {
+      body.appendChild(gauge('⛰', ALTITUDES, altitude, null, ['谷', '腰', '高'], ['Valley', 'Hillside', 'Ridge']));
+      body.appendChild(gauge('💧', MOISTURES, moisture, null, ['干', '润', '湿'], ['Dry', 'Damp', 'Wet']));
+      box.setAttribute('aria-label', spotLine(terrace, ti, col, 1));
+      portrait.setAttribute('aria-label', 'Bare ground');
+    }
+    box.append(portrait, body);
+  }
+
+  // The plant on its own bed, still, at the stage it is at — or the bare bed.
+  function paintPortrait(cv, c, ti, col, plot) {
+    withChip(cv, (cx, size) => {
+      const terrace = c.farm.terraces[ti];
+      const span = plot ? plot.span : 1;
+      const g = plotGeom(ti, col, span);
+      const w = g.w + LAYOUT.tileGap * 0.5;
+      // framed on the plant as it is NOW: a seedling fills the frame as well
+      // as a grown tree does
+      const reach = plot ? (STAGE_REACH[stageOf({
+        kind: plot.kind, progress: progressOf(plot), mature: plot.mature, ripe: isRipe(plot),
+      })] ?? 1.05) : 0.3;
+      // (a close-up of a young one may crop its bed at the sides; a grown one
+      // fits whole)
+      const k = Math.min((size * 0.82) / (g.h * reach + LAYOUT.soilH), reach >= 1 ? (size * 0.92) / w : Infinity);
+      cx.translate(0, size * 0.4);
+      cx.scale(k, k);
+      paintSoil(cx, w * 0.9, LAYOUT.soilH + 2, {
+        bare: !plot, moisture: moistureFor(terrace, ti, col, span),
+        wet: !!plot && (plot.wateredUntilMs > wallNow() || !!(c.farm.irrigation || terrace.sprinkler)),
+      });
+      if (plot) {
+        paintPlant(cx, {
+          kind: plot.kind, level: plot.level, progress: progressOf(plot),
+          mature: plot.mature, ripe: isRipe(plot), span: plot.span, w,
+        }, g.h, { tMs: 0, motion: false, seed: seedOf(ti, plot.col) });
+      }
+    });
   }
 
   function spotLine(terrace, ti, col, span) {
@@ -833,6 +1116,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const lock = first ? null : terraceLock(c, i);
     open = null;
     showSheet('plot');
+    $('plot-spot').hidden = true;
     $('plot-title').textContent = first ? 'The farm 农场' : `Terrace ${i + 1} 梯田`;
     const alt = ALTITUDE_NAMES[altitudeOf(i)];
     $('plot-note').textContent = first
@@ -842,15 +1126,18 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
         : `Six more tiles of ${alt.split(' ')[0].toLowerCase()} ground, going cheap — gone wild, so it wants clearing, conditioning and tilling before it takes seed.`;
     $('plot-seeds').textContent = '';
     rows($('plot-rows'), [{
-      label: first ? 'Buy the farm' : 'Buy this terrace', hanzi: '出售', price,
+      label: first ? 'Buy the farm' : 'Buy this terrace', hanzi: '出售', price, icon: 'terrace',
+      locked: lock ? rankForTerrace(i) : null,
       can: first ? canBuyFarm(c) : (!lock && canBuy(c.cash, price)),
       note: lock ? `Needs rank ${rankForTerrace(i)}` : '',
       go: () => {
         if (first) {
           if (!buyFarm(c, wallNow())) return;
         } else {
-          if (terraceLock(c, i) || !spend(c, price)) return;
+          if (terraceLock(c, i) || !pay(c, price)) return;
           addTerrace(c.farm, wallNow());
+          fresh.delete(`terrace:${i}`);
+          showOff(i, `Terrace ${i + 1} 梯田`);
         }
         sfx('terrace-fanfare');
         save.touch();
@@ -869,10 +1156,11 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const seeds = $('plot-seeds');
     seeds.textContent = '';
     const options = [];
+    buildSpot(c, ti, col, plot);
 
     if (!plot) {
       $('plot-title').textContent = 'Bare ground 空地';
-      $('plot-note').textContent = `${spotLine(terrace, ti, col, 1)}. Plant something — the stars say how well it would grow here.`;
+      $('plot-note').textContent = 'The stars on each seed say how well it would grow here.';
       // Best spot first: the drawer is sorted by how well each seed would do
       // HERE, so the answer to "what should go on this tile" is the first card.
       const offers = [];
@@ -923,27 +1211,34 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       if (terrace.channel && terrace.channelOpen) extras.push('channel');
       if (fit.compost) extras.push('compost +speed');
       if (fit.variety) extras.push(`variety +${fit.variety * Math.round(TUNING.varietySpeed * 100)}%`);
-      $('plot-note').textContent =
-        `${status} ${STARS(info.stars)} ${info.name} spot: ${spotLine(terrace, ti, plot.col, plot.span)}. ` +
-        `${likesOf(plot.level)}.` +
-        ` Bears ${fit.yield}, grows ×${fit.speed.toFixed(2)}${extras.length ? ` (${extras.join(', ')})` : ''}.`;
+      // The whole sentence stays, for anyone reading the sheet aloud; the
+      // panel above it is the same facts as a picture.
+      $('plot-spot').setAttribute('aria-label',
+        `${status} ${info.name} spot: ${spotLine(terrace, ti, plot.col, plot.span)}. ` +
+        `${likesOf(plot.level)}. Bears ${fit.yield}, grows ×${fit.speed.toFixed(2)}` +
+        `${extras.length ? ` (${extras.join(', ')})` : ''}.`);
+      $('plot-note').textContent = '';
       if (!isRipe(plot)) {
         const price = priceOfFertilizer(plot.level);
         options.push({
-          label: 'Fertilize', hanzi: '肥料', price, can: canBuy(c.cash, price),
+          label: 'Fertilize', hanzi: '肥料', price, can: canBuy(c.cash, price), icon: 'fertilize',
           note: 'Halves the time left', go: () => {
-            if (!spend(c, price)) return;
+            if (!pay(c, price)) return;
             fertilize(c.farm, ti, plot.col, wallNow());
-            sfx('buy');
+            sfx('plant', { level: plot.level });
             save.touch();
-            showPlot(ti, plot.col);
+            closeSheets();
+            const g = plotGeom(ti, plot.col, plot.span);
+            burst(g.cx, g.baseY - g.h * 0.4, ['#ffd97a', '#d8bd72', '#9fd36a'], 16, 34);
+            const left = msUntilRipeAt(c.farm, ti, plot.col, wallNow());
+            float(ti, plot.col, plot.span, left ? `⏱ ${countdown(left)}` : 'Ripe!', '#ffd97a');
             refresh();
           },
         });
       }
       options.push(moveRow(ti, plot.col));
       options.push({
-        label: 'Dig it up', hanzi: '挖起', price: null, can: true,
+        label: 'Dig it up', hanzi: '挖起', price: null, can: true, icon: 'dig',
         note: plot.kind === 'bed' ? 'Seed back in the drawer' : 'Back to a sapling, in the drawer',
         go: () => { digUp(ti, plot.col); },
       });
@@ -953,12 +1248,14 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       const shut = !terrace.channelOpen;
       options.push({
         label: shut ? 'Open the channel' : 'Close the channel', hanzi: '水渠', price: null, can: true,
+        icon: shut ? 'channel-open' : 'channel-shut',
         note: shut ? 'Every tile on this shelf a step wetter' : 'Back to the soil the mountain gave it',
         go: () => {
           setChannel(c.farm, ti, shut, wallNow());
           sfx('water');
           save.touch();
-          showPlot(ti, col);
+          closeSheets();
+          if (shut) showOff(ti, null);
           refresh();
         },
       });
@@ -966,7 +1263,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const things = terrace.plots.length + terrace.nooks.filter(Boolean).length;
     if (things > 1 || (things === 1 && !plot)) {
       options.push({
-        label: `Clear terrace ${ti + 1}`, hanzi: '清空', price: null, can: true,
+        label: `Clear terrace ${ti + 1}`, hanzi: '清空', price: null, can: true, icon: 'clear',
         note: 'Everything back in the drawer — start the shelf over',
         go: () => clearTerrace(ti),
       });
@@ -982,7 +1279,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       if (held <= 0) continue;
       const s = STRUCTURES[kind];
       out.push({
-        label: `Place a ${s.name.toLowerCase()}`, hanzi: s.hanzi, price: null, meta: `×${held}`,
+        label: `Place a ${s.name.toLowerCase()}`, hanzi: s.hanzi, price: null, meta: `×${held}`, icon: kind,
         can: true, note: `${s.note} · goes between two tiles`,
         go: () => startPlacing(kind),
       });
@@ -992,7 +1289,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
 
   function moveRow(ti, col) {
     return {
-      label: 'Move it', hanzi: '移栽', price: null, can: true, note: 'Keeps everything it has grown',
+      label: 'Move it', hanzi: '移栽', price: null, can: true, note: 'Keeps everything it has grown', icon: 'move',
       go: () => startMove(ti, col),
     };
   }
@@ -1040,6 +1337,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
 
   function showShop() {
     const c = save.get();
+    $('to-shop').classList.remove('fresh');
     open = null;
     showSheet('shop');
     buildShop(c);
@@ -1076,19 +1374,22 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
         continue;
       }
       const price = priceOfSeed(level);
-      grid.appendChild(fruitCard({
+      const card = fruitCard({
         level, meta: `${price}元`, enabled: canBuy(c.cash, price),
         note: held > 0 ? `×${held} held` : likesOf(level),
         onPick: () => {
-          if (seedLock(c, level) || !spend(c, price)) return;
+          if (seedLock(c, level) || !pay(c, price)) return;
           addSeeds(c, level, 1);
+          fresh.delete(`seed:${level}`);
           sfx('buy');
           save.touch();
           buildShop(c);
           paintCards();
           refresh();
         },
-      }));
+      });
+      if (fresh.has(`seed:${level}`)) card.classList.add('fresh');
+      grid.appendChild(card);
     }
     const hint = $('shop-locked-hint');
     hint.textContent = peeked
@@ -1106,15 +1407,19 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       const lock = structureLock(c, kind);
       const held = kitCount(c, kind);
       kit.push({
-        label: s.name, hanzi: s.hanzi, price, can: !lock && canBuy(c.cash, price),
-        note: lock ? `Rank ${rankForStructure(kind)} · ${s.note}` : `${s.note}${held ? ` · ×${held} in the drawer` : ''}`,
+        label: s.name, hanzi: s.hanzi, price, can: !lock && canBuy(c.cash, price), icon: kind,
+        locked: lock ? rankForStructure(kind) : null, fresh: fresh.has(`structure:${kind}`),
+        note: `${s.note}${held ? ` · ×${held} in the drawer` : ''}`,
+        // Bought straight into your hands: the shop closes and every nook it
+        // could stand in lights up. A purchase you then have to go and find
+        // in a drawer is a purchase that did not happen yet.
         go: () => {
-          if (structureLock(c, kind) || !spend(c, price)) return;
+          if (structureLock(c, kind) || !pay(c, price)) return;
           addKit(c, kind, 1);
+          fresh.delete(`structure:${kind}`);
           sfx('buy');
           save.touch();
-          buildShop(c);
-          refresh();
+          startPlacing(kind);
         },
       });
     }
@@ -1123,15 +1428,18 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       if (terrace.channel) return;
       const price = priceOfEquipment('channel');
       kit.push({
-        label: `Channel — terrace ${ti + 1}`, hanzi: '水渠', price,
+        label: `Channel — terrace ${ti + 1}`, hanzi: '水渠', price, icon: 'channel',
         can: !cLock && canBuy(c.cash, price),
-        note: cLock ? `Rank ${rankForEquipment('channel')} · Wets the whole shelf` : 'Wets the whole shelf · a gate to shut it',
+        locked: cLock ? rankForEquipment('channel') : null, fresh: fresh.has('channel:channel'),
+        note: 'Wets the whole shelf · a gate to shut it',
         go: () => {
-          if (equipmentLock(c, 'channel') || !spend(c, price)) return;
+          if (equipmentLock(c, 'channel') || !pay(c, price)) return;
           installChannel(c.farm, ti, wallNow());
+          fresh.delete('channel:channel');
           sfx('water');
           save.touch();
-          buildShop(c);
+          closeSheets();
+          showOff(ti, 'Channel 水渠');
           refresh();
         },
       });
@@ -1142,15 +1450,18 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
         if (terrace.sprinkler) return;
         const price = priceOfEquipment('sprinkler');
         kit.push({
-          label: `Sprinkler — terrace ${ti + 1}`, hanzi: '洒水器', price,
+          label: `Sprinkler — terrace ${ti + 1}`, hanzi: '洒水器', price, icon: 'sprinkler',
           can: !sLock && canBuy(c.cash, price),
-          note: sLock ? `Rank ${rankForEquipment('sprinkler')} · Waters it forever` : 'Waters it forever',
+          locked: sLock ? rankForEquipment('sprinkler') : null, fresh: fresh.has('sprinkler:sprinkler'),
+          note: 'Waters it forever',
           go: () => {
-            if (equipmentLock(c, 'sprinkler') || !spend(c, price)) return;
+            if (equipmentLock(c, 'sprinkler') || !pay(c, price)) return;
             installSprinkler(c.farm, ti, wallNow());
-            sfx('buy');
+            fresh.delete('sprinkler:sprinkler');
+            sfx('water');
             save.touch();
-            buildShop(c);
+            closeSheets();
+            showOff(ti, 'Sprinkler 洒水器');
             refresh();
           },
         });
@@ -1158,14 +1469,18 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       const price = priceOfEquipment('irrigation');
       const iLock = equipmentLock(c, 'irrigation');
       kit.push({
-        label: 'Stream irrigation', hanzi: '灌溉', price, can: !iLock && canBuy(c.cash, price),
-        note: iLock ? `Rank ${rankForEquipment('irrigation')} · The whole mountain, forever` : 'The whole mountain, forever',
+        label: 'Stream irrigation', hanzi: '灌溉', price, can: !iLock && canBuy(c.cash, price), icon: 'irrigation',
+        locked: iLock ? rankForEquipment('irrigation') : null, fresh: fresh.has('irrigation:irrigation'),
+        note: 'The whole mountain, forever',
         go: () => {
-          if (equipmentLock(c, 'irrigation') || !spend(c, price)) return;
+          if (equipmentLock(c, 'irrigation') || !pay(c, price)) return;
           installIrrigation(c.farm, wallNow());
+          fresh.delete('irrigation:irrigation');
           sfx('terrace-fanfare');
           save.touch();
-          buildShop(c);
+          closeSheets();
+          // every shelf, top to bottom, one after another
+          c.farm.terraces.forEach((_, ti) => sweeps.push({ ti, t0: performance.now() + 200 + ti * 160, ms: 1100 }));
           refresh();
         },
       });
@@ -1223,16 +1538,40 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   // ── cards and rows ─────────────────────────────────────────────────────
 
   const CARD_GRIDS = [['shop', 'shop-seeds'], ['plot', 'plot-seeds']];
+  const ART_HOLDERS = [['shop', 'shop-kit'], ['plot', 'plot-rows'], ['plot', 'plot-spot']];
 
   function paintCards() {
     for (const [sheet, grid] of CARD_GRIDS) {
       if ($(sheet).hidden) continue;
       paintCardsIn($(grid));
     }
+    for (const [sheet, id] of ART_HOLDERS) {
+      if ($(sheet).hidden) continue;
+      for (const { el, paint } of art.get(id) || []) paint(el);
+    }
   }
 
+  // A picture to paint into `el` once its sheet is up.
+  function withArt(holderId, el, paint) {
+    if (!art.has(holderId)) art.set(holderId, []);
+    art.get(holderId).push({ el, paint });
+  }
+
+  function iconPainter(key) {
+    return (el) => withChip(el, (cx, size) => paintKitIcon(cx, key, size));
+  }
+
+  // One row of a drawer: its picture, its name and note, and its price — or,
+  // for something the player cannot have yet, the rank that opens it, and for
+  // something they cannot AFFORD yet, how far along the way they are.
+  //
+  //   icon     a js/kit-art.js key
+  //   locked   the rank it needs, when that is what stands in the way
+  //   fresh    opened by the last rank-up: wears a sparkle
   function rows(holder, list, emptyNote) {
     holder.textContent = '';
+    art.set(holder.id, []);
+    const cash = (save.get() || {}).cash || 0;
     if (!list.length) {
       if (!emptyNote) return;
       const p = document.createElement('p');
@@ -1244,12 +1583,26 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     for (const row of list) {
       const el = document.createElement('button');
       el.type = 'button';
-      el.className = row.can ? 'shop-row' : 'shop-row off';
+      const cls = ['shop-row'];
+      if (!row.can) cls.push('off');
+      if (row.locked) cls.push('locked');
+      if (row.fresh && !row.locked) cls.push('fresh');
+      if (!row.icon) cls.push('no-art');
+      el.className = cls.join(' ');
       el.disabled = !row.can;
-      el.innerHTML = '<span class="row-name"></span><span class="row-note"></span><span class="row-price"></span>';
+      const short = row.price != null && !row.can && !row.locked && cash < row.price;
+      el.innerHTML = '<canvas class="row-art" role="img"></canvas><span class="row-name"></span>'
+        + '<span class="row-note"></span><span class="row-price"></span>'
+        + (short ? '<span class="row-meter"><i></i></span>' : '');
       el.querySelector('.row-name').textContent = row.hanzi ? `${row.label} ${row.hanzi}` : row.label;
       el.querySelector('.row-note').textContent = row.note || '';
-      el.querySelector('.row-price').textContent = row.price == null ? (row.meta || '') : `${money(row.price)}元`;
+      el.querySelector('.row-price').textContent = row.locked
+        ? `🔒 Rank ${row.locked}`
+        : row.price == null ? (row.meta || '') : `${money(row.price)}元`;
+      if (short) el.querySelector('.row-meter i').style.width = `${Math.round(Math.min(1, cash / row.price) * 100)}%`;
+      const pic = el.querySelector('.row-art');
+      pic.setAttribute('aria-label', row.label);
+      if (row.icon) withArt(holder.id, pic, iconPainter(row.icon));
       el.addEventListener('click', row.go);
       holder.appendChild(el);
     }

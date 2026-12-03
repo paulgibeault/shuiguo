@@ -999,16 +999,158 @@ button.big {
 .seed-card.locked .seed-name { opacity: 0.5; letter-spacing: 0.05em; }
 
 .shop-rows { display: flex; flex-direction: column; gap: 0.35rem; width: 100%; max-width: 26rem; }
+/* A drawer row is a picture first (js/kit-art.js), then its name, then what it
+ * costs. The picture is what is read at a glance; the words are for checking. */
 .shop-row {
+  position: relative;
   display: grid;
-  grid-template-columns: 1fr auto;
-  grid-template-areas: "name price" "note price";
+  grid-template-columns: auto 1fr auto;
+  grid-template-areas: "art name price" "art note price" "art note meter";
   align-items: center;
-  gap: 0 0.8rem;
+  gap: 0 0.75rem;
   text-align: left;
   border-radius: 0.7rem;
-  padding: 0.5rem 0.9rem;
+  padding: 0.4rem 0.9rem 0.4rem 0.45rem;
   border-width: 2px;
+}
+.shop-row.no-art { grid-template-columns: 0 1fr auto; padding-left: 0.9rem; }
+.shop-row.no-art .row-art { display: none; }
+.row-art {
+  grid-area: art;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 0.55rem;
+  background: color-mix(in srgb, var(--wood-edge) 22%, transparent);
+}
+/* Something a higher rank opens: its picture as a silhouette, and the rank in
+ * the price's place — the same "this exists, go and earn it" as a locked seed. */
+.shop-row.locked { border-style: dashed; background: transparent; }
+.shop-row.locked .row-art { filter: grayscale(1) contrast(0) brightness(0.72); opacity: 0.5; }
+[data-theme="dark"] .shop-row.locked .row-art { filter: grayscale(1) contrast(0) brightness(1.7); opacity: 0.35; }
+.shop-row.locked .row-price { color: inherit; opacity: 0.7; font-size: 0.8rem; }
+/* Not affordable yet: how far along the way the till is. */
+.row-meter {
+  grid-area: meter;
+  justify-self: end;
+  width: 3.4rem;
+  height: 0.25rem;
+  border-radius: 1rem;
+  background: color-mix(in srgb, currentColor 22%, transparent);
+  overflow: hidden;
+}
+.row-meter i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+/* Opened by the rank just reached: a gold edge and a ✦, this session only. The
+ * ✦ twinkles the launcher's pulse count and then rests — what it says is
+ * carried by the edge and the mark, not by the motion (GAME_INTEGRATION §6d). */
+.shop-row.fresh, .seed-card.fresh {
+  border-color: #e9b949;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #ffd97a 45%, transparent), 0 2px 0 var(--shadow);
+}
+.shop-row.fresh::after, .seed-card.fresh::after {
+  content: '✦';
+  position: absolute;
+  top: -0.45rem;
+  right: -0.3rem;
+  color: #ffd97a;
+  font-size: 1rem;
+  text-shadow: 0 0 6px rgba(255, 217, 122, 0.8);
+  animation: fresh-twinkle 1.6s ease-in-out;
+  animation-iteration-count: var(--arcade-pulse-count, 3);
+}
+.seed-card.fresh { position: relative; }
+@keyframes fresh-twinkle { 50% { transform: scale(0.6) rotate(45deg); opacity: 0.55; } }
+
+/* ── the spot panel (the plot sheet's facts, drawn) ── */
+.spot {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.7rem;
+  align-items: center;
+  width: 100%;
+  max-width: 26rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 0.9rem;
+  background: color-mix(in srgb, var(--wood-edge) 16%, transparent);
+}
+.spot[hidden] { display: none; }
+.spot-art { width: 5.2rem; height: 5.2rem; }
+.spot-body { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+.spot-status { display: flex; align-items: center; gap: 0.5rem; font-weight: 700; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.spot-status.ripe { color: #f0c24a; }
+.spot-status.dry { color: #7cc0dd; }
+.spot-bar { flex: 1; height: 0.35rem; border-radius: 1rem; background: color-mix(in srgb, var(--wood-edge) 50%, transparent); overflow: hidden; }
+.spot-bar i { display: block; height: 100%; border-radius: inherit; background: #ffd97a; }
+.spot-grade { display: flex; align-items: baseline; gap: 0.45rem; font-size: 0.78rem; }
+.spot-stars { font-size: 1rem; letter-spacing: 0.06em; }
+.spot-grade.g0 .spot-stars, .spot-grade.g1 .spot-stars { color: #c27a6d; }
+.spot-grade.g2 .spot-stars { color: #b9a08a; }
+.spot-grade.g3 .spot-stars { color: #c3c26a; }
+.spot-grade.g4 .spot-stars { color: #f0c24a; }
+.spot-grade-name { opacity: 0.7; }
+.gauge { display: flex; align-items: center; gap: 0.25rem; }
+.gauge-icon { width: 1.3rem; text-align: center; font-size: 0.85rem; }
+.gauge-cell {
+  position: relative;
+  flex: 1;
+  max-width: 3.2rem;
+  text-align: center;
+  font-size: 0.75rem;
+  padding: 0.12rem 0;
+  border-radius: 0.4rem;
+  border: 1.5px solid transparent;
+  background: color-mix(in srgb, var(--wood-edge) 28%, transparent);
+  opacity: 0.55;
+}
+/* where the plant IS: lit */
+.gauge-cell.here { opacity: 1; background: color-mix(in srgb, var(--accent) 38%, var(--card)); font-weight: 700; }
+/* what it LIKES: a gold ring and a heart */
+.gauge-cell.likes { opacity: 1; border-color: #e9b949; }
+.gauge-cell.likes::after {
+  content: '♥';
+  position: absolute;
+  top: -0.55rem;
+  right: -0.2rem;
+  font-size: 0.7rem;
+  color: #f08a9a;
+}
+.gauge-cell.here.likes { background: color-mix(in srgb, #e9b949 45%, var(--card)); }
+.spot-yield { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.5rem; font-size: 0.8rem; }
+.spot-fruit { width: 1.5rem; height: 1.5rem; }
+.spot-speed { font-size: 0.72rem; opacity: 0.85; }
+.spot-speed.up { color: #9fd36a; }
+.spot-speed.down { color: #e3a08f; }
+.spot-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0 0.35rem 0 0.1rem;
+  border-radius: 1rem;
+  font-size: 0.7rem;
+  background: color-mix(in srgb, #9fd36a 22%, transparent);
+}
+.spot-badge.text { padding: 0.1rem 0.4rem; }
+.badge-art { width: 1.4rem; height: 1.4rem; }
+
+/* the cash figure, the moment it is spent */
+#farm-cash.spent { animation: cash-spent 0.6s ease-out; }
+@keyframes cash-spent {
+  0% { color: #f0a08f; transform: scale(1.12); }
+  100% { color: inherit; transform: scale(1); }
+}
+/* something new in the shop since the last rank-up */
+#to-shop { position: relative; }
+#to-shop.fresh::after {
+  content: '';
+  position: absolute;
+  top: 0.1rem;
+  right: 0.1rem;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: #ffd97a;
+  box-shadow: 0 0 6px rgba(255, 217, 122, 0.9);
+  animation: fresh-twinkle 1.6s ease-in-out;
+  animation-iteration-count: var(--arcade-pulse-count, 3);
 }
 .row-name { grid-area: name; font-size: 0.95rem; }
 .row-note { grid-area: note; font-size: 0.68rem; opacity: 0.65; }

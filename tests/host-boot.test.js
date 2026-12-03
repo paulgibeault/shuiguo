@@ -1157,6 +1157,31 @@ test('tapping the fruit high in a ripe tree picks it, even where the crown overl
   assert.notEqual($('crate-count').textContent, '0', 'a tap on the fruit did not pick it');
 });
 
+// Buying a beehive is not a line item in a drawer: the shop closes and the
+// nooks light up, so the purchase lands in the player's hands. And what a
+// higher rank opens is shown, as a silhouette with the rank in place of a price.
+test('buying a structure goes straight to placing it; what a rank opens shows its rank', async () => {
+  const c = makeCampaign();
+  finishFirstRun(c, 5000);
+  buyFarm(c, Date.now());
+  c.crate = Object.create(null);
+  c.xp = 300;                                   // rank 3: hives yes, ponds not yet
+  const { $, arcade } = await bootGame({ state: { [CAMPAIGN_KEY]: packCampaign(c) } });
+  $('play-campaign').fire('click');
+  arcade.tick(1);
+  $('to-shop').fire('click');
+  const rows = [...$('shop-kit').children];
+  const pond = rows.find((r) => /Pond/.test(r.querySelector('.row-name').textContent));
+  assert.ok(pond.classList.contains('locked'), 'the pond is not shown as locked');
+  assert.match(pond.querySelector('.row-price').textContent, /Rank \d/);
+  const hive = rows.find((r) => /Beehive/.test(r.querySelector('.row-name').textContent));
+  assert.ok(!hive.disabled);
+  hive.fire('click');
+  assert.equal($('shop').hidden, true, 'the shop stayed open over the purchase');
+  assert.equal($('move-banner').hidden, false, 'bought a beehive and was not handed it to place');
+  assert.ok($('farm-cash').classList.contains('spent'), 'the cash did not react to being spent');
+});
+
 // ── suspend, resume, and the settings ──────────────────────────────────────
 
 test('suspending anywhere loses nothing and stops every loop', async () => {
