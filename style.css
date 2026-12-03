@@ -1014,6 +1014,27 @@ button.big {
   border-width: 2px;
 }
 .shop-row.no-art { grid-template-columns: 0 1fr auto; padding-left: 0.9rem; }
+/* The plot sheet's verbs: a grid of picture buttons, three across, so the
+ * whole sheet fits a phone. Picture, name, price — the note is the title. */
+.shop-rows.tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+.shop-rows.tiles .shop-row {
+  grid-template-columns: 1fr;
+  grid-template-areas: "art" "name" "price" "meter";
+  justify-items: center;
+  align-content: start;
+  text-align: center;
+  gap: 0.15rem;
+  padding: 0.45rem 0.3rem 0.4rem;
+}
+.shop-rows.tiles .row-note { display: none; }
+.shop-rows.tiles .row-art { width: 2.6rem; height: 2.6rem; }
+.shop-rows.tiles .row-name { font-size: 0.76rem; line-height: 1.15; }
+.shop-rows.tiles .row-price { font-size: 0.74rem; }
+.shop-rows.tiles .row-meter { justify-self: center; }
 .shop-row.no-art .row-art { display: none; }
 .row-art {
   grid-area: art;

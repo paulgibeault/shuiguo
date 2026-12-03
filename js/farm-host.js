@@ -1017,7 +1017,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const likes = plot ? farmOf(plot.level) : null;
     const now = wallNow();
 
-    const portrait = el('canvas', 'spot-art');
+    const portrait = sized(el('canvas', 'spot-art'), 5.2);
     portrait.setAttribute('role', 'img');
     withArt('plot-spot', portrait, (cv) => paintPortrait(cv, c, ti, at, plot));
     const body = el('div', 'spot-body');
@@ -1044,7 +1044,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       body.appendChild(gauge('💧', MOISTURES, moisture, likes.water, ['干', '润', '湿'], ['Dry', 'Damp', 'Wet']));
       // what it bears and how fast, and who is helping
       const yields = el('div', 'spot-yield');
-      const chip = el('canvas', 'spot-fruit');
+      const chip = sized(el('canvas', 'spot-fruit'), 1.5);
       withArt('plot-spot', chip, (cv) => paintChip(cv, plot.level, 0.32));
       yields.appendChild(chip);
       yields.appendChild(el('b', null, `×${fit.yield}`));
@@ -1055,7 +1055,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       if (terrace.channel && terrace.channelOpen) helpers.push(['channel', '💧']);
       for (const [key, text] of helpers) {
         const badge = el('span', 'spot-badge');
-        const pic = el('canvas', 'badge-art');
+        const pic = sized(el('canvas', 'badge-art'), 1.4);
         withArt('plot-spot', pic, iconPainter(key));
         badge.append(pic, el('span', null, text));
         yields.appendChild(badge);
@@ -1238,7 +1238,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       }
       options.push(moveRow(ti, plot.col));
       options.push({
-        label: 'Dig it up', hanzi: '挖起', price: null, can: true, icon: 'dig',
+        label: 'Dig up', hanzi: '挖起', price: null, can: true, icon: 'dig',
         note: plot.kind === 'bed' ? 'Seed back in the drawer' : 'Back to a sapling, in the drawer',
         go: () => { digUp(ti, plot.col); },
       });
@@ -1247,7 +1247,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     if (terrace.channel) {
       const shut = !terrace.channelOpen;
       options.push({
-        label: shut ? 'Open the channel' : 'Close the channel', hanzi: '水渠', price: null, can: true,
+        label: shut ? 'Open channel' : 'Close channel', hanzi: '水渠', price: null, can: true,
         icon: shut ? 'channel-open' : 'channel-shut',
         note: shut ? 'Every tile on this shelf a step wetter' : 'Back to the soil the mountain gave it',
         go: () => {
@@ -1263,12 +1263,12 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const things = terrace.plots.length + terrace.nooks.filter(Boolean).length;
     if (things > 1 || (things === 1 && !plot)) {
       options.push({
-        label: `Clear terrace ${ti + 1}`, hanzi: '清空', price: null, can: true, icon: 'clear',
+        label: 'Clear shelf', hanzi: '清空', price: null, can: true, icon: 'clear',
         note: 'Everything back in the drawer — start the shelf over',
         go: () => clearTerrace(ti),
       });
     }
-    rows($('plot-rows'), options);
+    rows($('plot-rows'), options, undefined, true);
   }
 
   // A row per kind of structure in the drawer: tap one, then tap a nook.
@@ -1279,7 +1279,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       if (held <= 0) continue;
       const s = STRUCTURES[kind];
       out.push({
-        label: `Place a ${s.name.toLowerCase()}`, hanzi: s.hanzi, price: null, meta: `×${held}`, icon: kind,
+        label: `Place ${s.name.toLowerCase()}`, hanzi: s.hanzi, price: null, meta: `×${held}`, icon: kind,
         can: true, note: `${s.note} · goes between two tiles`,
         go: () => startPlacing(kind),
       });
@@ -1289,7 +1289,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
 
   function moveRow(ti, col) {
     return {
-      label: 'Move it', hanzi: '移栽', price: null, can: true, note: 'Keeps everything it has grown', icon: 'move',
+      label: 'Move', hanzi: '移栽', price: null, can: true, note: 'Keeps everything it has grown', icon: 'move',
       go: () => startMove(ti, col),
     };
   }
@@ -1551,6 +1551,15 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     }
   }
 
+  // A drawer canvas carries its own size, not just the stylesheet's: a canvas
+  // with no CSS size is 300 × 150 and its picture is painted to match, so a
+  // stale or missing style.css turned every row into a poster.
+  function sized(cv, rem) {
+    cv.style.width = `${rem}rem`;
+    cv.style.height = `${rem}rem`;
+    return cv;
+  }
+
   // A picture to paint into `el` once its sheet is up.
   function withArt(holderId, el, paint) {
     if (!art.has(holderId)) art.set(holderId, []);
@@ -1568,8 +1577,14 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   //   icon     a js/kit-art.js key
   //   locked   the rank it needs, when that is what stands in the way
   //   fresh    opened by the last rank-up: wears a sparkle
-  function rows(holder, list, emptyNote) {
+  //
+  // `tiles` lays the rows out as a grid of picture buttons — the plot sheet's
+  // verbs, which are few and known — instead of a column of full-width rows,
+  // so the sheet fits a phone without scrolling. The note moves into the
+  // button's title there.
+  function rows(holder, list, emptyNote, tiles = false) {
     holder.textContent = '';
+    holder.classList.toggle('tiles', tiles);
     art.set(holder.id, []);
     const cash = (save.get() || {}).cash || 0;
     if (!list.length) {
@@ -1601,7 +1616,9 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
         : row.price == null ? (row.meta || '') : `${money(row.price)}元`;
       if (short) el.querySelector('.row-meter i').style.width = `${Math.round(Math.min(1, cash / row.price) * 100)}%`;
       const pic = el.querySelector('.row-art');
+      sized(pic, tiles ? 2.6 : 3);
       pic.setAttribute('aria-label', row.label);
+      if (tiles && row.note) el.setAttribute('title', row.note);
       if (row.icon) withArt(holder.id, pic, iconPainter(row.icon));
       el.addEventListener('click', row.go);
       holder.appendChild(el);
