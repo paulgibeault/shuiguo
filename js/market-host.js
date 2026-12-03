@@ -25,7 +25,8 @@ import {
   finishFirstRun, earn, canGoToMarket, returnToCrate,
 } from './campaign.js';
 import { appraise, tidyBonusPercent, mergeValue, annihilateValue } from './economy.js';
-import { paintChip } from './chips.js';
+import { paintChip, withChip } from './chips.js';
+import { paintStreetCanvas, paintDish } from './street-art.js';
 import { renderQueue } from './queue.js';
 import { sfx } from './sfx.js';
 
@@ -62,6 +63,9 @@ export function makeMarketHost({ canvas, router, save, getSettings, rng, loop, s
   let soldOutAt = null;
   let wasInDanger = false;
   let live = false;
+  // How big today's crate was when the stall opened, so the street's light can
+  // follow the day: 0 at the first fruit, 1 when the last one is sold.
+  let dayTotal = 0;
   // Free play's discipline, on the market's own board (js/main.js §the loop):
   // under power saver the loop stops itself once nothing is left to move, so
   // it is started and stopped through wake()/rest() and anything that can move
@@ -103,6 +107,7 @@ export function makeMarketHost({ canvas, router, save, getSettings, rng, loop, s
     runEarnings = 0;
     soldOutAt = null;
     wasInDanger = false;
+    dayTotal = 0;
     start(g);
     g.events.length = 0;
     save.touch();
@@ -126,6 +131,9 @@ export function makeMarketHost({ canvas, router, save, getSettings, rng, loop, s
     // than generous, and deliberately so: this is the one field in the campaign
     // where believing a save would be minting money.
     runEarnings = Number.isInteger(raw.earnings) && raw.earnings >= 0 ? raw.earnings : 0;
+    // a resumed day: what is left plus what is already on the counter is as
+    // near as the save can say to how big the crate was this morning
+    dayTotal = remaining() + g.bodies.length;
     soldOutAt = null;
     wasInDanger = inDanger(g);
     return true;
@@ -164,9 +172,107 @@ export function makeMarketHost({ canvas, router, save, getSettings, rng, loop, s
 
   // ── the HUD ────────────────────────────────────────────────────────────
 
+  // What is still to be sold: the crate, plus what is in hand and queued.
+  function remaining() {
+    if (!g) return 0;
+    return crateSize(save.get()) + g.queue.filter((l) => l != null).length + (g.current != null ? 1 : 0);
+  }
+
+  function dayProgress() {
+    const left = remaining();
+    dayTotal = Math.max(dayTotal, left);
+    return dayTotal > 0 ? 1 - left / dayTotal : 0;
+  }
+
+  // The street, the dish, the chalkboard and the best day: the fascia's
+  // pictures, repainted whenever the numbers on them change.
+  function paintFascia() {
+    const settings = getSettings();
+    paintStreetCanvas($('m-street'), { theme: settings.theme, progress: dayProgress() });
+    withChip($('m-dish'), (ctx, size) => { ctx.translate(0, -size * 0.06); paintDish(ctx, size, runEarnings); });
+  }
+
+  // Today's prices, chalked up: what making each fruit fetches at one merge,
+  // for a window of the chain around the next fruit worth making — one past
+  // the biggest anywhere on the stall right now — which is ringed.
+  function buildPrices() {
+    const board = $('m-prices');
+    const top = Math.max(1, ...g.bodies.map((b) => b.level), g.current || 1, ...g.queue.filter(Boolean));
+    const next = Math.min(MAX_LEVEL, top + 1);
+    const lo = Math.max(2, Math.min(next - 2, MAX_LEVEL - 3));
+    const key = `${lo}:${next}`;
+    if (board.dataset.key === key) return;
+    board.dataset.key = key;
+    board.textContent = '';
+    const head = document.createElement('span');
+    head.className = 'price-head';
+    head.textContent = 'Prices 价目';
+    const list = document.createElement('div');
+    list.className = 'price-list';
+    for (let level = lo; level <= Math.min(MAX_LEVEL, lo + 3); level++) {
+      const item = document.createElement('span');
+      item.className = level === next ? 'price next' : 'price';
+      item.setAttribute('role', 'listitem');
+      item.setAttribute('aria-label', `${FRUITS[level - 1].name} ${mergeValue(level, 1)}元`);
+      const art = document.createElement('canvas');
+      art.style.width = '1.15rem';
+      art.style.height = '1.15rem';
+      const v = document.createElement('span');
+      v.textContent = `${mergeValue(level, 1)}`;
+      item.append(art, v);
+      list.appendChild(item);
+      paintChip(art, level, 0.3);
+    }
+    board.append(head, list);
+  }
+
+  function showBest() {
+    const best = Arcade.scores && typeof Arcade.scores.best === 'function' ? Arcade.scores.best('campaign') : null;
+    $('m-best').textContent = best && best.score > 0 ? `Best day ${best.score}` : '';
+  }
+
+  // A coin or three, from where the merge happened up into the dish. DOM, on
+  // the Web Animations API; skipped under reduced motion, and wherever the
+  // platform has no animate() (the tests' stub DOM).
+  function flyCoins(x, y, paid) {
+    const settings = getSettings();
+    if (settings.reducedMotion || typeof document === 'undefined') return;
+    const dish = $('m-dish');
+    if (!dish.getBoundingClientRect || !document.body) return;
+    const from = R.worldToClient(x, y);
+    const d = dish.getBoundingClientRect();
+    const to = { x: d.left + d.width / 2, y: d.top + d.height * 0.45 };
+    const n = 1 + (paid >= 40 ? 1 : 0) + (paid >= 200 ? 1 : 0);
+    for (let i = 0; i < n; i++) {
+      const coin = document.createElement('div');
+      if (typeof coin.animate !== 'function') return;
+      coin.className = 'coin-fly';
+      coin.style.left = `${from.x}px`;
+      coin.style.top = `${from.y}px`;
+      document.body.appendChild(coin);
+      const dx = to.x - from.x, dy = to.y - from.y;
+      const lift = -40 - i * 12;
+      const anim = coin.animate([
+        { transform: 'translate(0, 0) scale(1)', opacity: 1 },
+        { transform: `translate(${dx * 0.45}px, ${dy * 0.45 + lift}px) scale(1.15)`, opacity: 1, offset: 0.45 },
+        { transform: `translate(${dx}px, ${dy}px) scale(0.7)`, opacity: 0.9 },
+      ], { duration: 620 + i * 90, delay: i * 70, easing: 'cubic-bezier(.4,.1,.6,1)', fill: 'backwards' });
+      anim.onfinish = () => {
+        coin.remove();
+        if (i === n - 1) {
+          dish.classList.remove('clink');
+          void dish.offsetWidth;
+          dish.classList.add('clink');
+        }
+      };
+    }
+  }
+
   function refreshHud() {
     if (!g) return;
     $('m-score').textContent = String(runEarnings);
+    buildPrices();
+    paintFascia();
     // What is coming, along the rail. An empty queue with an empty crate is
     // the end of the day and says so; an empty queue with fruit still in the
     // crate cannot happen, but says nothing rather than lying about it.
@@ -238,6 +344,7 @@ export function makeMarketHost({ canvas, router, save, getSettings, rng, loop, s
         if (ev.chain > 1) sfx('chain', { chain: ev.chain });
         paid = mergeValue(ev.level, ev.chain);
         runEarnings += paid;
+        flyCoins(ev.x, ev.y, paid);
         hudStale = true; saveDirty = true;
       } else if (ev.type === 'annihilate') {
         sfx('annihilate');
@@ -419,6 +526,7 @@ export function makeMarketHost({ canvas, router, save, getSettings, rng, loop, s
   function enter() {
     live = true;
     R.resize();
+    showBest();
     refreshHud();
     wake();
     canvas.focus();
@@ -438,7 +546,7 @@ export function makeMarketHost({ canvas, router, save, getSettings, rng, loop, s
 
   return {
     begin, resume, enter, exit, game, frame, refreshHud,
-    resize: () => R.resize(),
+    resize: () => { R.resize(); if (g && live) paintFascia(); },
     // The counter bar floats over the foot of the board on this screen too, and
     // it is the same bar — so it is the same reservation (js/render.js).
     setBottomInset: (px) => R.setBottomInset(px),

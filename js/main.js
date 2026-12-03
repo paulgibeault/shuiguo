@@ -46,6 +46,7 @@ import {
 import { fruitCard, lockedCard, paintCardsIn } from './cards.js';
 import { fruitTile, lockedTile, fruitStats, chainNote } from './collection.js';
 import { renderQueue } from './queue.js';
+import { paintStreetCanvas } from './street-art.js';
 import { multiplier, money, countdown } from './format.js';
 import { makeCampaignSave, bootScreen } from './campaign-save.js';
 import { makeFarmHost } from './farm-host.js';
@@ -79,6 +80,8 @@ const rng = makeRng((Math.random() * 0xffffffff) >>> 0);
 // board stays exactly as strict about a hostile save as it always was.
 let stall = WHOLESALER;
 let crate = null;
+// How big this morning's crate was when the stall opened — the street's day.
+let stallDayTotal = 0;
 
 // …and how long until each of them has picked another morning. One farm, one
 // morning: selling a friend's crate shuts their stall until `restockMs` has
@@ -129,6 +132,7 @@ const R = makeRenderer(canvas);
 function setStall(s, stock = null) {
   stall = s;
   crate = stock;
+  stallDayTotal = 0;                       // a new morning: the street's day starts over
   R.setPerch(s.level);
   setStock(g, { draw: drawFruit, finite: !!stock });
 }
@@ -160,8 +164,22 @@ const still = () => settings.reducedMotion || settings.powerSaver;
 
 // ── HUD ────────────────────────────────────────────────────────────────────
 
+// The street behind the stall (js/street-art.js), lit by how far through its
+// morning a friend's crate is; the wholesaler's endless stall stands in the
+// middle of a day that never ends. (stallDayTotal is declared beside `crate`.)
+function paintStallStreet() {
+  let progress = 0.4;
+  if (crate) {
+    const left = totalCount(crate) + g.queue.filter((l) => l != null).length + (g.current != null ? 1 : 0);
+    stallDayTotal = Math.max(stallDayTotal, left);
+    progress = stallDayTotal > 0 ? 1 - left / stallDayTotal : 0;
+  }
+  paintStreetCanvas($('street'), { theme: settings.theme, progress });
+}
+
 function refreshHud() {
   $('score').textContent = String(g.score);
+  paintStallStreet();
   $('best').textContent = String(Math.max(best, g.score));
   renderQueue($('queue-chips'), g.queue, $('next-label'));
   // Nothing coming and nothing left to come: the day is done, and the line that
@@ -872,6 +890,7 @@ function applyResize() {
   R.resize();
   farm.resize();
   market.resize();
+  if (router.is('game')) paintStallStreet();
   if (router.is('game')) { if (g.state === 'playing') loop.kick(); else drawIdle(); }
   else if (router.is('farm')) farmLoop.kick();
   else if (router.is('market')) marketLoop.kick();

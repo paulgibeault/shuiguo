@@ -99,6 +99,15 @@ export function makeRenderer(canvas) {
     return ((clientX - rect.left) * dpr - offX) / scale;
   }
 
+  // client (CSS px) position of a world point — where on the screen a merge
+  // happened, for anything the DOM wants to fly from it
+  function worldToClient(x, y) {
+    const rect = canvas.getBoundingClientRect();
+    const rx = (rect.width || 1) / (canvas.width || 1);
+    const ry = (rect.height || 1) / (canvas.height || 1);
+    return { x: rect.left + (x * scale + offX) * rx, y: rect.top + (y * scale + offY) * ry };
+  }
+
   function draw(g, settings, tMs, fx = EMPTY_FX) {
     const th = themeOf(settings);
     const motion = settings.reducedMotion ? 0 : 1;
@@ -348,7 +357,7 @@ export function makeRenderer(canvas) {
   }
 
   return {
-    resize, draw, toWorldX,
+    resize, draw, toWorldX, worldToClient,
     // Who is watching. The host's to decide, and it teaches this file nothing
     // about modes — their mood rides in on the effects list like every other
     // decaying visual, so there is no second channel to keep in step.
