@@ -65,7 +65,7 @@ import {
 import {
   farmThemeOf, paintFarmSky, paintSky, paintRidges, paintHillside, paintStream, paintTerrace,
   paintFoot, paintForSale, paintTerracePrice, paintAltitudeMarkers, paintFog, paintLanterns,
-  paintFireflies,
+  paintFireflies, paintCart, cartBox,
 } from './farm-scene.js';
 import {
   paintPlant, paintSoil, paintStructure, paintGlint, paintFitBadge,
@@ -106,7 +106,7 @@ const BULK_MIN = 2;
 
 const STARS = (n) => '★'.repeat(n) + '☆'.repeat(4 - n);
 
-export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, onFarmBought }) {
+export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, onFarmBought, onGoToMarket }) {
   const fx = makeEffects();
   const pouring = new Map();          // plot key → t0, for the pour arc
   let open = null;                    // { ti, col } while the plot sheet is up
@@ -127,6 +127,10 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   // rising over the farm.
   const sweeps = [];                  // { ti, t0, ms }
   const unlockFlights = [];           // { keys, t0 }
+  // Fruit on its way from a harvested plot down to the cart: { level, x, y, t0, ms }.
+  // The cart shows the crate LESS what is still in the air, so the heap grows
+  // as each one lands rather than before it has left the tree.
+  const toCart = [];
   // What the last rank-up opened, as unlocksAt keys ('structure:beehive',
   // 'seed:4', 'channel:channel' …): those items wear a "new" sparkle in the
   // shop this session, and the Shop button a dot until the shop is opened.
@@ -247,6 +251,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       if (terrace) drawShelf(c, i, terrace, plots, tMs, motion, anyRipe, canSowAny, now);
     }
     paintFoot(ctx, th, tMs, motion, view);
+    paintCart(ctx, th, cartShows(c, tMs), tMs, motion);
     paintAltitudeMarkers(ctx, th, view);
 
     if (c.farm && !moving) {
@@ -282,8 +287,52 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     paintFog(ctx, th, tMs, motion, view);
     paintFireflies(ctx, th, tMs, motion, view);
     paintLanterns(ctx, th, tMs, motion, view);
+    drawToCart(tMs);
     drawFloats(tMs, settings);
     drawUnlockFlights(tMs, camY, motion);
+  }
+
+  // The crate as the cart should show it right now: everything picked, less
+  // whatever is still flying down to it.
+  function cartShows(c, tMs) {
+    const shown = Object.assign(Object.create(null), c.crate || {});
+    for (const f of toCart) if (tMs < f.t0 + f.ms && shown[f.level] > 0) shown[f.level]--;
+    return shown;
+  }
+
+  // A few of a harvest's fruit, arcing down the mountain into the cart.
+  function sendToCart(ti, col, span, level, count) {
+    if (getSettings().reducedMotion) return;
+    const g = plotGeom(ti, col, span);
+    const box = cartBox();
+    const t0 = performance.now();
+    for (let i = 0; i < Math.min(count, 4); i++) {
+      toCart.push({
+        level, t0: t0 + i * 90, ms: 650 + Math.min(900, Math.abs(box.y - g.baseY) * 0.9),
+        x: g.cx + (i - 1.5) * 6, y: g.baseY - g.h * 0.6,
+        tx: box.x + box.w * 0.5 + (i - 1.5) * 4, ty: box.y + box.h * 0.45,
+      });
+    }
+  }
+
+  function drawToCart(tMs) {
+    for (let i = toCart.length - 1; i >= 0; i--) {
+      const f = toCart[i];
+      const u = (tMs - f.t0) / f.ms;
+      if (u >= 1) { toCart.splice(i, 1); continue; }
+      if (u < 0) continue;
+      // up out of the plant, then a long fall down the mountain
+      const e = u * u * (3 - 2 * u);
+      const x = f.x + (f.tx - f.x) * e;
+      const y = f.y + (f.ty - f.y) * (u * u) - Math.sin(u * Math.PI) * 26;
+      const r = 4.5 - u * 1.2;
+      const worldR = radiusOf(f.level);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(r / worldR, r / worldR);
+      paintFruit(ctx, f.level, worldR);
+      ctx.restore();
+    }
   }
 
   // A run of sparkles along a shelf's row of tiles, out from the stream: the
@@ -651,6 +700,9 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const forSale = forSaleIndex(c);
     if (forSale != null && inBox(forSaleBox(forSale), x, y)) { showTerrace(forSale); return; }
 
+    // the cart at the foot of the mountain: the stall, stowed — it goes to market
+    if (inBox(cartBox(), x, y)) { tapCart(c); return; }
+
     if (!c.farm) return;
     // What the player SEES under their finger wins. A plant first — a tree's
     // crown rises past its own shelf's band and over the shelf above, and a tap
@@ -689,6 +741,16 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     return null;
   }
 
+  function tapCart(c) {
+    if (canGoToMarket(c) && onGoToMarket) { onGoToMarket(); return; }
+    sfx('menu-click');
+    const b = cartBox();
+    fx.floats.push({
+      x: b.x + b.w / 2, y: b.y - 4, t0: performance.now(), life: FX.floatMs,
+      text: c.farm ? 'Empty — pick something 空' : 'Empty 空', scale: 0.85, color: null,
+    });
+  }
+
   function tapTile(ti, col) {
     const c = save.get();
     const plot = plotAt(c.farm, ti, col);
@@ -724,6 +786,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     if (!picked) return null;
     const got = harvestInto(c, picked, rng);
     if (!quiet) sfx('harvest', { level: picked.level });
+    sendToCart(ti, col, span, picked.level, picked.count);
     float(ti, col, span, `+${picked.count} ${FRUITS[picked.level - 1].name}`);
     if (got && got.xp) float(ti, col, span, `+${got.xp} XP`, '#9fd36a', 16);
     if (got && got.bonusSeed != null) {

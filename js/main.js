@@ -1115,6 +1115,9 @@ const farm = makeFarmHost({
   loop: farmLoop,
   rng,
   onFarmBought: queueFarmCard,
+  // the cart at the foot of the mountain is the stall, stowed: tapping it is
+  // the Market button
+  onGoToMarket: () => { sfx('menu-click'); toMarket(); },
 });
 
 const market = makeMarketHost({

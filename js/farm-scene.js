@@ -24,7 +24,8 @@
 // once per context and reused, mostly at a translated origin so one gradient
 // serves every terrace.
 
-import { MAX_TERRACES } from './constants.js';
+import { MAX_TERRACES, FRUITS, radiusOf } from './constants.js';
+import { paintFruit } from './fruit-art.js';
 import {
   LAYOUT, worldHeight, groundYOf, groundYAt, tileGeom, streamCrossing, tilesBeforeStream,
   streamXAt, streamRightAt, streamCenterAt, streamWAt, forSaleBox, terracePriceBox, SHELF_H,
@@ -88,6 +89,8 @@ export const FARM_THEMES = {
     roof: '#c9573f', roofDark: '#9a3d2d', roofLight: '#e07a5d',
     door: '#7a4e30', window: '#6f8fa6', couplet: '#d23c50',
     crate: '#c9a06a', crateDark: '#94703f', fruit: '#f39a3a', fruitAlt: '#e8c23a',
+    awning: ['#d23c50', '#f7e3c0'],       // the stall's own stripes, rolled up on the cart
+    cat: '#8a8178',
     smoke: 'rgba(255, 255, 255, 0.55)',
     sign: '#dcbc8c', signDark: '#b8935e', signEdge: '#8a6742', signInk: '#8a2436',
     noteInk: 'rgba(90, 70, 50, 0.72)',
@@ -143,6 +146,8 @@ export const FARM_THEMES = {
     roof: '#8e3a2e', roofDark: '#62271f', roofLight: '#a8503e',
     door: '#3e2a1c', window: '#ffc874', couplet: '#c23a48',
     crate: '#7a5e3e', crateDark: '#54402a', fruit: '#e08a38', fruitAlt: '#d0aa3a',
+    awning: ['#8e2233', '#c9b18c'],
+    cat: '#4a443e',
     smoke: 'rgba(230, 210, 200, 0.30)',
     sign: '#7a6040', signDark: '#5e4930', signEdge: '#3a2c1c', signInk: '#ef6478',
     noteInk: 'rgba(232, 220, 200, 0.70)',
@@ -1393,6 +1398,12 @@ const HOUSE = { x: 204, w: 106, wallTop: ROAD_Y - 32, eave: 12 };
 const STEP_TOP = groundYAt(0, 122) + LAYOUT.wallH;
 const STEPS = [[124, STEP_TOP + 8, 6], [118, STEP_TOP + 20, 6.5], [126, STEP_TOP + 32, 7], [119, ROAD_Y - 6, 7.5]];
 
+// The farmhouse at the foot of the mountain. Not a backdrop: the place the
+// farm is run from, and it should look lived in — a stone plinth and timber
+// corner posts, tile ends along the eave and its shadow on the wall, shutters,
+// a string of persimmons drying under the eave (the farm's own fruit, being
+// kept), a bench by the door with the cat asleep on it, and at dusk the
+// windows lit from inside.
 function paintHouse(ctx, th, t, motion) {
   const { x, w, wallTop, eave } = HOUSE;
   const base = ROAD_Y + 1;
@@ -1409,13 +1420,35 @@ function paintHouse(ctx, th, t, motion) {
   ctx.fillRect(x, wallTop, w, base - wallTop);
   ctx.fillStyle = th.houseShade;
   ctx.fillRect(x + w - 16, wallTop, 16, base - wallTop);
-  ctx.fillRect(x, base - 4, w, 4);              // a plinth of darker render
+  // the eave's shadow across the top of the wall
+  ctx.fillStyle = th.stoneShade;
+  ctx.fillRect(x, wallTop, w, 4);
+  // a plinth of field stones, two-tone, laid along the foot
+  ctx.fillStyle = th.stoneAlt;
+  ctx.fillRect(x - 1, base - 6, w + 2, 6);
+  ctx.fillStyle = th.stone;
+  ctx.beginPath();
+  for (let sx = x; sx < x + w - 2; sx += 9) {
+    roundBox(ctx, sx + ((sx / 9) % 2) * 1.5, base - 5.6, 7.6, 2.4, 1);
+    roundBox(ctx, sx + 4 - ((sx / 9) % 2) * 1.5, base - 2.8, 7.6, 2.4, 1);
+  }
+  ctx.fill();
+  // timber posts at the corners and either side of the door bay
+  ctx.fillStyle = th.door;
+  for (const px of [x, x + 37, x + 66, x + w - 3]) ctx.fillRect(px, wallTop + 2, 3, base - wallTop - 8);
 
-  // door, couplets, windows
+  // door, couplets, windows with shutters
   const dx = x + 45;
   ctx.fillStyle = th.door;
   ctx.beginPath();
-  roundBox(ctx, dx, wallTop + 9, 15, base - wallTop - 9, 2);
+  roundBox(ctx, dx, wallTop + 9, 15, base - wallTop - 15, 2);
+  ctx.fill();
+  ctx.fillStyle = th.crateDark;                   // the door's two leaves
+  ctx.fillRect(dx + 7.2, wallTop + 10, 0.8, base - wallTop - 16);
+  ctx.fillStyle = th.fruitAlt;                    // and their brass rings
+  ctx.beginPath();
+  disc(ctx, dx + 5.5, wallTop + 22, 0.9);
+  disc(ctx, dx + 9.7, wallTop + 22, 0.9);
   ctx.fill();
   ctx.fillStyle = th.couplet;
   ctx.beginPath();
@@ -1423,18 +1456,48 @@ function paintHouse(ctx, th, t, motion) {
   ctx.rect(dx + 17, wallTop + 9, 3, 18);
   ctx.rect(dx - 1, wallTop + 4, 17, 3.2);
   ctx.fill();
+  const windows = [x + 12, x + 72];
+  if (th.lantern) {
+    // dusk: lamplight inside, spilling a little onto the wall
+    for (const wx of windows) glow(ctx, th, 'window', th.lanternGlow, wx + 7.5, wallTop + 15.5, 20);
+  }
   ctx.fillStyle = th.window;
   ctx.beginPath();
-  for (const wx of [x + 12, x + 72]) roundBox(ctx, wx, wallTop + 10, 15, 11, 1.5);
+  for (const wx of windows) roundBox(ctx, wx, wallTop + 10, 15, 11, 1.5);
   ctx.fill();
   ctx.strokeStyle = th.door;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  for (const wx of [x + 12, x + 72]) {
+  for (const wx of windows) {
     ctx.moveTo(wx + 7.5, wallTop + 10); ctx.lineTo(wx + 7.5, wallTop + 21);
     ctx.moveTo(wx, wallTop + 15.5); ctx.lineTo(wx + 15, wallTop + 15.5);
   }
   ctx.stroke();
+  ctx.fillStyle = th.signDark;                    // shutters, folded back
+  ctx.beginPath();
+  for (const wx of windows) {
+    ctx.rect(wx - 4.5, wallTop + 9.5, 3.5, 12);
+    ctx.rect(wx + 16, wallTop + 9.5, 3.5, 12);
+  }
+  ctx.fill();
+  // a sill with a pot of something on it
+  ctx.fillStyle = th.crateDark;
+  ctx.fillRect(windows[1] - 1, wallTop + 21.5, 17, 1.6);
+  ctx.fillStyle = th.roofLight;
+  ctx.fillRect(windows[1] + 10, wallTop + 18.5, 4, 3);
+  ctx.fillStyle = th.shrubLight;
+  ctx.beginPath();
+  blob(ctx, windows[1] + 12, wallTop + 17.5, 3, 2);
+  ctx.fill();
+
+  // the bench by the door, with the cat on it
+  const bx = x + 70, by = base - 10;
+  ctx.fillStyle = th.crateDark;
+  ctx.fillRect(bx + 1, by, 2, 7);
+  ctx.fillRect(bx + 22, by, 2, 7);
+  ctx.fillStyle = th.crate;
+  ctx.fillRect(bx - 1, by - 2, 27, 2.6);
+  paintCat(ctx, th, bx + 17, by - 2, t, motion);
 
   // the roof: a band of red tile with the ridge swept up at both ends
   const l = x - eave, r = x + w + eave;
@@ -1454,7 +1517,8 @@ function paintHouse(ctx, th, t, motion) {
   ctx.lineTo(l + 7, roofTop + 1);
   ctx.closePath();
   ctx.fill();
-  ctx.strokeStyle = th.roofDark;                 // tile courses
+  // tile rows: courses across, and the barrel-tile ribs running down them
+  ctx.strokeStyle = th.roofDark;
   ctx.lineWidth = 1;
   ctx.beginPath();
   for (let k = 1; k < 4; k++) {
@@ -1463,6 +1527,21 @@ function paintHouse(ctx, th, t, motion) {
     ctx.moveTo(l + inset, y); ctx.lineTo(r - inset, y);
   }
   ctx.stroke();
+  ctx.strokeStyle = th.roofLight;
+  ctx.globalAlpha = 0.45;
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  for (let tx = l + 10; tx < r - 8; tx += 7) {
+    const top = tx < l + 7 || tx > r - 7 ? wallTop : roofTop + 2;
+    ctx.moveTo(tx, top); ctx.lineTo(tx - 1.4, wallTop - 0.5);
+  }
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  // round tile ends along the eave
+  ctx.fillStyle = th.roofDark;
+  ctx.beginPath();
+  for (let tx = l + 3; tx <= r - 2; tx += 7) disc(ctx, tx - 1.4, wallTop + 0.6, 1.9);
+  ctx.fill();
   ctx.fillStyle = th.roofLight;                  // the ridge, swallowtail ends
   ctx.beginPath();
   ctx.moveTo(l + 2, roofTop - 6);
@@ -1475,7 +1554,28 @@ function paintHouse(ctx, th, t, motion) {
   ctx.closePath();
   ctx.fill();
 
-  // crates of fruit by the door
+  // persimmons drying on a string under the eave, the way every hill farm
+  // keeps its autumn — they sway a little with the string
+  const sway = motion ? Math.sin(t / 1900) * 0.6 : 0;
+  ctx.strokeStyle = th.signEdge;
+  ctx.lineWidth = 0.6;
+  ctx.beginPath();
+  for (const sx of [x + 6, x + 92]) {
+    ctx.moveTo(sx, wallTop + 3);
+    ctx.lineTo(sx + sway, wallTop + 14);
+  }
+  ctx.stroke();
+  ctx.fillStyle = th.fruit;
+  ctx.beginPath();
+  for (const sx of [x + 6, x + 92]) {
+    for (let k = 0; k < 3; k++) {
+      const f = (k + 1) / 3.2;
+      blob(ctx, sx + sway * f, wallTop + 4.5 + k * 3.3, 1.6, 1.4);
+    }
+  }
+  ctx.fill();
+
+  // empty crates stacked by the gable end, waiting for the next harvest
   const ox = x + w + 4;
   for (const [cx, cy] of [[ox, base - 9], [ox + 12, base - 9], [ox + 6, base - 18]]) {
     ctx.fillStyle = th.crate;
@@ -1483,13 +1583,8 @@ function paintHouse(ctx, th, t, motion) {
     ctx.fillStyle = th.crateDark;
     ctx.fillRect(cx, cy + 4, 11, 1);
     ctx.fillRect(cx, cy + 8, 11, 1);
-  }
-  for (const [fill, pts] of [[th.fruit, [[ox + 3, base - 19], [ox + 9, base - 19.5], [ox + 15, base - 10]]],
-    [th.fruitAlt, [[ox + 12.5, base - 19], [ox + 20, base - 10.5], [ox + 3.5, base - 10]]]]) {
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    for (const [fx, fy] of pts) disc(ctx, fx, fy, 2.4);
-    ctx.fill();
+    ctx.fillRect(cx + 1, cy, 1, 9);
+    ctx.fillRect(cx + 9, cy, 1, 9);
   }
 
   if (!motion) return;
@@ -1503,6 +1598,249 @@ function paintHouse(ctx, th, t, motion) {
     ctx.fill();
   }
   ctx.restore();
+}
+
+// The house cat, a loaf on the bench. It breathes, and now and then its tail
+// lifts and settles — the only thing at the foot of the mountain that is in no
+// hurry at all.
+function paintCat(ctx, th, x, y, t, motion) {
+  const breathe = motion ? Math.sin(t / 900) * 0.25 : 0;
+  const flick = motion ? Math.max(0, Math.sin(t / 2600)) ** 6 : 0;
+  ctx.fillStyle = th.cat;
+  ctx.beginPath();
+  blob(ctx, x, y - 2.6 - breathe * 0.5, 5, 2.7 + breathe);      // body
+  blob(ctx, x - 4.6, y - 3.8, 2.4, 2.1);                         // head
+  ctx.fill();
+  ctx.beginPath();                                               // ears
+  ctx.moveTo(x - 6.6, y - 4.6); ctx.lineTo(x - 6.2, y - 7); ctx.lineTo(x - 5, y - 5.4);
+  ctx.moveTo(x - 4.2, y - 5.6); ctx.lineTo(x - 3.1, y - 7.4); ctx.lineTo(x - 2.6, y - 5.2);
+  ctx.fill();
+  ctx.strokeStyle = th.cat;
+  ctx.lineWidth = 1.2;
+  ctx.lineCap = 'round';
+  ctx.beginPath();                                               // tail, curled round
+  ctx.moveTo(x + 4.6, y - 1.6);
+  ctx.quadraticCurveTo(x + 8, y - 1 - flick * 4, x + 6.5 - flick * 1.5, y - 4 - flick * 3);
+  ctx.stroke();
+  ctx.strokeStyle = th.door;                                     // a closed eye
+  ctx.lineWidth = 0.5;
+  ctx.beginPath();
+  ctx.moveTo(x - 5.6, y - 3.8); ctx.lineTo(x - 4.6, y - 3.6);
+  ctx.stroke();
+  ctx.lineCap = 'butt';
+}
+
+// ── the stowed stall ───────────────────────────────────────────────────────
+//
+// The market stall, as it lives between market days: a two-wheeled handcart
+// parked beside the house, its striped awning rolled up and lashed between the
+// canopy poles, and in its bed, whatever the farm has picked so far — the
+// crate, made visible. Every fruit harvested lands here (the host flies it
+// down), so the farm's progress towards a market day is a heap you can see
+// growing, and the cart IS the way to market: tapping it goes.
+//
+// The fruit are the real fruit (js/fruit-art.js), faces and all, the big ones
+// at the bottom of the heap. Past what the bed holds, the rest is stacked in
+// crates beside it — a big harvest looks like a big harvest.
+
+const CART = { x: 140, w: 54, bedY: ROAD_Y - 13, wheelR: 7.5 };
+const CART_SHOWN = 26;                    // fruit drawn on the cart at most …
+const CART_PER_CRATE = 16;                // … and each crate beside it holds the next this many
+
+// The box a tap on the cart is tested against: the cart and its load.
+export function cartBox() {
+  return { x: CART.x - 14, y: CART.bedY - 40, w: CART.w + 16, h: ROAD_Y + 4 - (CART.bedY - 40) };
+}
+
+// How a crate of fruit is shown: up to CART_SHOWN of them on the cart, chosen
+// so every kind present is represented and the rest in proportion, and then
+// how many crates of overflow stand beside it. Pure: counts in, plan out.
+export function cartLoad(crate) {
+  const levels = [];
+  let total = 0;
+  for (let level = 11; level >= 1; level--) {
+    const n = crate && Number.isInteger(crate[level]) && crate[level] > 0 ? crate[level] : 0;
+    if (n) levels.push([level, n]);
+    total += n;
+  }
+  const shown = [];
+  if (total <= CART_SHOWN) {
+    for (const [level, n] of levels) for (let i = 0; i < n; i++) shown.push(level);
+  } else {
+    // one of each kind first, then the rest in proportion to the counts
+    const quota = levels.map(([level, n]) => [level, 1 + Math.floor((n - 1) * (CART_SHOWN - levels.length) / (total - levels.length))]);
+    for (const [level, q] of quota) for (let i = 0; i < q; i++) shown.push(level);
+  }
+  const crates = Math.min(3, Math.ceil(Math.max(0, total - CART_SHOWN) / CART_PER_CRATE));
+  return { shown, total, crates };
+}
+
+// Lay `levels` (biggest first) out as a heap in the bed: rows that narrow as
+// they rise, each row centred. Returns [{ level, x, y, r }] bottom row first.
+function heap(levels, left, right, floor) {
+  const out = [];
+  let row = 0, y = floor, l = left, rgt = right, cur = [];
+  const flush = () => {
+    if (!cur.length) return;
+    const used = cur[cur.length - 1].x + cur[cur.length - 1].r - cur[0].x + cur[0].r;
+    const shift = (rgt - l - used) / 2;
+    for (const f of cur) { f.x += shift; out.push(f); }
+    cur = [];
+  };
+  let x = l;
+  for (const level of levels) {
+    const r = 2.3 + Math.sqrt(level) * 0.95;
+    if (x + 2 * r > rgt && cur.length) {
+      flush();
+      row++;
+      const rowH = Math.max(...out.slice(-6).map((f) => f.r)) * 1.35;
+      y -= rowH;
+      l += 3.5; rgt -= 3.5;
+      if (rgt - l < 8 || row > 5) break;
+      x = l;
+    }
+    cur.push({ level, x: x + r, y: y - r, r });
+    x += 2 * r * 0.92;
+  }
+  flush();
+  return out;
+}
+
+export function paintCart(ctx, th, crate, tMs, motion) {
+  const { x, w, bedY, wheelR } = CART;
+  const base = ROAD_Y + 2;
+  const load = cartLoad(crate);
+  const awning = th.awning;
+
+  // its shadow on the road
+  ctx.save();
+  ctx.fillStyle = th.stoneShade;
+  ctx.beginPath();
+  blob(ctx, x + w / 2, base, w * 0.62, 2.6);
+  ctx.fill();
+  ctx.restore();
+
+  // the canopy poles at the back corners, and the awning rolled up between
+  // them — the stall's own stripes, furled
+  ctx.fillStyle = th.crateDark;
+  ctx.fillRect(x + 2, bedY - 34, 2.2, 34);
+  ctx.fillRect(x + w - 4, bedY - 34, 2.2, 34);
+  const rollY = bedY - 33;
+  ctx.fillStyle = awning[1];
+  ctx.beginPath();
+  roundBox(ctx, x - 1, rollY - 3.5, w + 2, 7, 3.5);
+  ctx.fill();
+  ctx.save();
+  ctx.beginPath();
+  roundBox(ctx, x - 1, rollY - 3.5, w + 2, 7, 3.5);
+  ctx.clip();
+  ctx.fillStyle = awning[0];
+  for (let sx = x - 6; sx < x + w + 4; sx += 8) {
+    ctx.beginPath();
+    ctx.moveTo(sx, rollY + 4); ctx.lineTo(sx + 4, rollY + 4); ctx.lineTo(sx + 7, rollY - 4); ctx.lineTo(sx + 3, rollY - 4);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.fillStyle = th.stoneShade;
+  ctx.fillRect(x - 1, rollY + 1, w + 2, 3);
+  ctx.restore();
+  // the scalloped fringe, hanging loose from the roll
+  ctx.fillStyle = awning[0];
+  ctx.beginPath();
+  for (let sx = x + 4; sx < x + w - 2; sx += 6) {
+    ctx.moveTo(sx, rollY + 3);
+    ctx.arc(sx + 3, rollY + 3, 3, Math.PI, 0, true);
+  }
+  ctx.fill();
+  // lashings
+  ctx.fillStyle = th.signEdge;
+  ctx.fillRect(x + 9, rollY - 3.8, 1.4, 7.6);
+  ctx.fillRect(x + w - 11, rollY - 3.8, 1.4, 7.6);
+
+  // the bed's back board
+  ctx.fillStyle = th.crateDark;
+  ctx.fillRect(x, bedY - 9, w, 9);
+
+  // past what the heap holds: crates of it, stacked along the back of the bed
+  // behind the heap — a big harvest looks like a big harvest
+  for (let k = 0; k < load.crates; k++) {
+    const cx = x + 4 + k * 16;
+    const cy = bedY - 19;
+    ctx.fillStyle = th.crate;
+    ctx.fillRect(cx, cy, 14, 10);
+    ctx.fillStyle = th.crateDark;
+    ctx.fillRect(cx, cy + 4.5, 14, 1);
+    ctx.fillRect(cx + 1, cy, 1, 10);
+    ctx.fillRect(cx + 12, cy, 1, 10);
+    const lv = load.shown[(k * 5) % Math.max(1, load.shown.length)] || 1;
+    ctx.fillStyle = FRUITS[lv - 1].color;
+    ctx.beginPath();
+    for (let j = 0; j < 4; j++) disc(ctx, cx + 2.2 + j * 3.2, cy - 0.6, 1.9);
+    ctx.fill();
+  }
+
+  // the load
+  const fruit = heap(load.shown, x + 2.5, x + w - 2.5, bedY - 1);
+  for (const f of fruit) {
+    const worldR = radiusOf(f.level);
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    const k = f.r / worldR;
+    ctx.scale(k, k);
+    paintFruit(ctx, f.level, worldR);
+    ctx.restore();
+  }
+
+  // the front boards, low enough that the heap shows over them
+  ctx.fillStyle = th.crate;
+  ctx.fillRect(x - 1, bedY - 4, w + 2, 6);
+  ctx.fillStyle = th.crateDark;
+  ctx.fillRect(x - 1, bedY - 1.5, w + 2, 1);
+  ctx.fillRect(x + 6, bedY - 4, 1.2, 6);
+  ctx.fillRect(x + w - 8, bedY - 4, 1.2, 6);
+  // under the bed: the axle beam and the shafts resting on the road
+  ctx.fillStyle = th.crateDark;
+  ctx.fillRect(x + 4, bedY + 2, w - 8, 2.4);
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = th.crateDark;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(x + 6, bedY + 2);
+  ctx.lineTo(x - 12, base - 1);
+  ctx.stroke();
+  ctx.strokeStyle = th.crate;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(x + 9, bedY + 2);
+  ctx.lineTo(x - 9, base - 0.5);
+  ctx.stroke();
+  ctx.restore();
+  // the wheel, spoked
+  const wx = x + w * 0.58, wy = base - wheelR;
+  ctx.fillStyle = th.crateDark;
+  ctx.beginPath();
+  disc(ctx, wx, wy, wheelR);
+  ctx.fill();
+  ctx.fillStyle = th.road;
+  ctx.beginPath();
+  disc(ctx, wx, wy, wheelR - 1.8);
+  ctx.fill();
+  ctx.strokeStyle = th.crateDark;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let k = 0; k < 6; k++) {
+    const a = (k / 6) * Math.PI;
+    ctx.moveTo(wx - Math.cos(a) * (wheelR - 1.5), wy - Math.sin(a) * (wheelR - 1.5));
+    ctx.lineTo(wx + Math.cos(a) * (wheelR - 1.5), wy + Math.sin(a) * (wheelR - 1.5));
+  }
+  ctx.stroke();
+  ctx.fillStyle = th.crateDark;
+  ctx.beginPath();
+  disc(ctx, wx, wy, 1.6);
+  ctx.fill();
+
+  // (overflow crates are drawn behind the heap, on the bed — see below)
 }
 
 // 出售 — for sale. The only writing on the mountainside, and the whole of the

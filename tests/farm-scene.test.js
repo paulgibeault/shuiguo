@@ -14,6 +14,7 @@ import {
   fogBands, lanternSpots, streamPool,
   paintFarmSky, paintSky, paintRidges, paintHillside, paintStream, paintTerrace, paintFoot,
   paintForSale, paintTerracePrice, paintAltitudeMarkers, paintFog, paintFireflies, paintLanterns,
+  paintCart, cartBox, cartLoad,
 } from '../js/farm-scene.js';
 import * as layout from '../js/farm-layout.js';
 import { LAYOUT, groundYOf, groundYAt, terraceGeom, worldHeight, streamCrossing } from '../js/farm-layout.js';
@@ -571,4 +572,33 @@ test('the mountainside has no colour of its own outside FARM_THEMES', () => {
   // and nothing random or clock-driven: every frame is a function of its arguments
   const code = src.replace(/\/\/.*$/gm, '');
   assert.ok(!/Math\.random|Date\.now|performance\.now/.test(code), 'the scene reads a clock or a die of its own');
+});
+
+// ── the stowed stall ───────────────────────────────────────────────────────
+
+test('the cart shows every fruit in a small crate, and every KIND in a big one', () => {
+  assert.deepEqual(cartLoad({}).shown, []);
+  assert.equal(cartLoad({}).crates, 0);
+  const small = cartLoad({ 1: 3, 2: 2 });
+  assert.deepEqual(small.shown.slice().sort(), [1, 1, 1, 2, 2]);
+  assert.deepEqual(small.shown, [2, 2, 1, 1, 1], 'the big fruit go in first, at the bottom of the heap');
+  const big = cartLoad({ 1: 200, 2: 60, 6: 1 });
+  assert.ok(big.shown.length <= 26, `${big.shown.length} fruit drawn on the cart`);
+  for (const level of [1, 2, 6]) assert.ok(big.shown.includes(level), `level ${level} vanished from the heap`);
+  assert.ok(big.crates >= 1 && big.crates <= 3, 'a big harvest has no crates of overflow');
+  assert.deepEqual(cartLoad({ 1: -4, 2: 'x', 99: 5 }).shown, [], 'nonsense counts were drawn');
+});
+
+test('the cart paints empty and full in either theme, balanced, and stands beside the house', () => {
+  for (const th of Object.values(FARM_THEMES)) {
+    for (const crate of [{}, { 1: 12, 4: 3, 11: 1 }, { 1: 300, 2: 80 }]) {
+      const ctx = stubCtx();
+      paintCart(ctx, th, crate, 1234, 1);
+      assert.equal(ctx.depth, 0);
+      assert.equal(ctx.globalAlpha, 1, 'the cart left the context dimmed');
+    }
+  }
+  const b = cartBox();
+  assert.ok(b.x > 0 && b.x + b.w < 210, 'the cart is not parked to the left of the house');
+  assert.ok(b.y + b.h <= worldHeight(), 'the cart is off the bottom of the world');
 });

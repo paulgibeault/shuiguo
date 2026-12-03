@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { bootGame } from './fake-dom.js';
 import { TUNING, RULES, FRIENDS, WHOLESALER, MAX_LEVEL, scoreOf } from '../js/constants.js';
 import { evaluateFarm, eachPlot, isRipe, harvest, addTerrace } from '../js/farm.js';
+import { cartBox } from '../js/farm-scene.js';
 import { tileGeom, plotGeom, tileAtPoint, forSaleBox, scrollToTerrace, maxScroll, NOOKS, nookExists, nookGeom } from '../js/farm-layout.js';
 
 // The farm is a tall world the canvas scrolls over. The fake canvas is 360×560
@@ -1180,6 +1181,28 @@ test('buying a structure goes straight to placing it; what a rank opens shows it
   assert.equal($('shop').hidden, true, 'the shop stayed open over the purchase');
   assert.equal($('move-banner').hidden, false, 'bought a beehive and was not handed it to place');
   assert.ok($('farm-cash').classList.contains('spent'), 'the cash did not react to being spent');
+});
+
+// The stall lives at the foot of the mountain between market days, stowed as
+// a cart beside the house, and the harvest piles up on it. It is the way to
+// market: tapping it goes — when there is something on it to sell.
+test('tapping the cart by the house takes a loaded crate to market, and an empty one nowhere', async () => {
+  const empty = await farmedGame();
+  empty.arcade.tick(1);
+  const b = cartBox();
+  tapWorld(empty.$, b.x + b.w / 2, b.y + b.h / 2);
+  assert.equal(screen(empty.$), 'farm', 'an empty cart went to market');
+
+  const c = makeCampaign();
+  finishFirstRun(c, TUNING.firstRunFloor * 2);
+  buyFarm(c, Date.now());
+  c.crate = Object.create(null);
+  harvestInto(c, { level: 1, count: 12 });
+  const { $, arcade } = await bootGame({ state: { [CAMPAIGN_KEY]: packCampaign(c) } });
+  $('play-campaign').fire('click');
+  arcade.tick(1);
+  tapWorld($, b.x + b.w / 2, b.y + b.h / 2);
+  assert.equal(screen($), 'market', 'tapping a loaded cart did not go to market');
 });
 
 // ── suspend, resume, and the settings ──────────────────────────────────────
