@@ -7,8 +7,14 @@
 // how fast anything grows, or where anything may stand.
 //
 // THE ONE-TAP RULE. Tapping a tile does the obvious thing outright: a ripe crop
-// is harvested, a thirsty one is watered. Only a tile with a CHOICE to make
-// (bare earth, or a plant you might move, dig up or feed) opens a drawer.
+// is harvested, a thirsty one is watered, a stone is picked off, wild ground is
+// worked one step on towards a bed. Only a tile with a CHOICE to make (bare
+// earth, or a plant you might move, dig up or feed) opens a drawer.
+//
+// THE NOOKS. Ponds, beehives and compost stand in the strips between tiles,
+// not on them. Tapping one opens its drawer; placing one (from the drawer, or
+// moving one already out) lights every nook it could go in, and a tap anywhere
+// near one puts it there.
 //
 // THE MOUNTAIN SCROLLS. Ten shelves do not fit a phone, so the canvas is a
 // window onto a tall world: drag (or wheel) to move it, and a press that does
@@ -24,17 +30,24 @@
 // date against wall time first, which is what makes closing the app for a week
 // cost nothing and why this file never schedules anything but its own repaint.
 
-import { WORLD, TUNING, FRUITS, MAX_LEVEL, STRUCTURES, STRUCTURE_KINDS, isStructure, spanOf } from './constants.js';
+import { WORLD, TUNING, FRUITS, MAX_LEVEL, STRUCTURES, STRUCTURE_KINDS, isStructure, spanOf, farmOf, radiusOf } from './constants.js';
 import {
   evaluateFarm, eachPlot, plotAt, isRipe, isPlant, progressOf, needsWater,
   msUntilNextRipe, msUntilRipeAt, soonestRipening, anchorFor,
   plant, placeStructure, water, harvest, fertilize, dig, move,
   addTerrace, nextTerraceIndex, installSprinkler, installIrrigation,
+  structureAt, canPlaceInNook, takeStructure, moveStructure,
+  workGround, needsWork, tilesNeedingWork, groundAt, rockAt, isSowable, TILLED,
+  installChannel, setChannel,
 } from './farm.js';
 import {
   fitOf, gradeInfo, likesOf, moistureAt, moistureFor, altitudeOf,
-  ALTITUDE_NAMES, MOISTURE_NAMES,
+  ALTITUDE_NAMES, MOISTURE_NAMES, ALTITUDES, MOISTURES,
 } from './terrain.js';
+import { paintKitIcon } from './kit-art.js';
+import { withChip, paintChip } from './chips.js';
+import { paintFruit } from './fruit-art.js';
+import { paintRoughGround, paintStone, paintChannel, paintSluice, paintNookTarget } from './ground-art.js';
 import {
   spend, seedCount, takeSeed, addSeeds, harvestInto, crateSize,
   buyFarm, canBuyFarm, canGoToMarket, couldUseAHand,
@@ -47,16 +60,16 @@ import {
 } from './economy.js';
 import {
   LAYOUT, groundYOf, groundYAt, tileGeom, plotGeom, tileAtPoint, forSaleBox,
-  maxScroll, scrollToTerrace,
+  maxScroll, scrollToTerrace, NOOKS, nookExists, nookGeom, nookAtPoint, streamCrossing, SHELF_H,
 } from './farm-layout.js';
 import {
   farmThemeOf, paintFarmSky, paintSky, paintRidges, paintHillside, paintStream, paintTerrace,
   paintFoot, paintForSale, paintTerracePrice, paintAltitudeMarkers, paintFog, paintLanterns,
-  paintFireflies,
+  paintFireflies, paintCart, cartBox,
 } from './farm-scene.js';
 import {
   paintPlant, paintSoil, paintStructure, paintGlint, paintFitBadge,
-  paintProgressRing, paintCountdown, paintPlantHint,
+  paintProgressRing, paintCountdown, paintPlantHint, stageOf,
 } from './plant-art.js';
 import { countdown, money } from './format.js';
 import { makeEffects, pruneEffects, resetEffects, dropletAt, floatAt, FX } from './effects.js';
@@ -93,11 +106,15 @@ const BULK_MIN = 2;
 
 const STARS = (n) => '★'.repeat(n) + '☆'.repeat(4 - n);
 
-export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, onFarmBought }) {
+export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, onFarmBought, onGoToMarket }) {
   const fx = makeEffects();
   const pouring = new Map();          // plot key → t0, for the pour arc
   let open = null;                    // { ti, col } while the plot sheet is up
-  let moving = null;                  // { ti, col } of the thing being moved
+  // What is being placed, if anything:
+  //   { ti, col }            a plant being moved, by its tile
+  //   { ti, k, nook: true }  a structure being moved out of nook k
+  //   { kit: kind }          a structure out of the drawer, looking for a nook
+  let moving = null;
   let scale = 1, offX = 0;
   let viewH = WORLD.height;           // world units the canvas shows top to bottom
   let scrollY = null;                 // world y at the top of the view (null: not framed yet)
@@ -105,6 +122,22 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   let lastFrame = null;
   let pan = null;                     // { t0, from, to } while the opening pan runs
   let live = false;
+  // The little ceremonies: a sparkle running along a shelf that just got
+  // something installed on it, and the pictures of what a new rank opened,
+  // rising over the farm.
+  const sweeps = [];                  // { ti, t0, ms }
+  const unlockFlights = [];           // { keys, t0 }
+  // Fruit on its way from a harvested plot down to the cart: { level, x, y, t0, ms }.
+  // The cart shows the crate LESS what is still in the air, so the heap grows
+  // as each one lands rather than before it has left the tree.
+  const toCart = [];
+  // What the last rank-up opened, as unlocksAt keys ('structure:beehive',
+  // 'seed:4', 'channel:channel' …): those items wear a "new" sparkle in the
+  // shop this session, and the Shop button a dot until the shop is opened.
+  const fresh = new Set();
+  // Pictures in the drawers, painted once their sheet is actually visible (a
+  // display:none canvas measures 0). holder id → [{ el, paint }]
+  const art = new Map();
 
   const ctx = canvas.getContext('2d');
 
@@ -132,7 +165,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
 
   function cameraY(tMs) {
     if (pan) {
-      const u = (tMs - pan.t0) / PAN_MS;
+      const u = (tMs - pan.t0) / (pan.ms || PAN_MS);
       if (u >= 1) { scrollY = pan.to; pan = null; }
       else if (u > 0) {
         const e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;   // ease in-out
@@ -150,19 +183,27 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   // Screen → world, at the camera's current resting place (taps land the
   // camera first, so a tap during a move hits what the player sees when it
   // stops).
+  //
+  // Each axis uses its OWN backing-to-CSS ratio. They are equal when the canvas
+  // was sized for the box it is in — but if the box changed since (the rank
+  // strip appearing above it, a sheet, the launcher's chrome), the browser
+  // stretches the old backing store to fit, and a single ratio taken off the
+  // width put every tap low by a distance that grew down the screen: a tap on
+  // the cart at the foot of the mountain landed on the tree a shelf above it.
   function toWorld(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
-    const dpr = canvas.width / (rect.width || 1);
+    const rx = canvas.width / (rect.width || 1);
+    const ry = canvas.height / (rect.height || 1);
     return {
-      x: ((clientX - rect.left) * dpr - offX) / scale,
-      y: ((clientY - rect.top) * dpr) / scale + scrollY,
+      x: ((clientX - rect.left) * rx - offX) / scale,
+      y: ((clientY - rect.top) * ry) / scale + scrollY,
     };
   }
 
   function cssToWorld(px) {
     const rect = canvas.getBoundingClientRect();
-    const dpr = canvas.width / (rect.width || 1);
-    return (px * dpr) / scale;
+    const ry = canvas.height / (rect.height || 1);
+    return (px * ry) / scale;
   }
 
   // ── drawing ────────────────────────────────────────────────────────────
@@ -218,6 +259,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       if (terrace) drawShelf(c, i, terrace, plots, tMs, motion, anyRipe, canSowAny, now);
     }
     paintFoot(ctx, th, tMs, motion, view);
+    paintCart(ctx, th, cartShows(c, tMs), tMs, motion);
     paintAltitudeMarkers(ctx, th, view);
 
     if (c.farm && !moving) {
@@ -247,19 +289,166 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       }
     }
 
+    drawSweeps(tMs, motion);
     pruneEffects(fx, tMs);
     drawPour(tMs);
     paintFog(ctx, th, tMs, motion, view);
     paintFireflies(ctx, th, tMs, motion, view);
     paintLanterns(ctx, th, tMs, motion, view);
+    drawToCart(tMs);
     drawFloats(tMs, settings);
+    drawUnlockFlights(tMs, camY, motion);
   }
 
-  // One shelf's ground and everything standing on it.
+  // The crate as the cart should show it right now: everything picked, less
+  // whatever is still flying down to it.
+  function cartShows(c, tMs) {
+    const shown = Object.assign(Object.create(null), c.crate || {});
+    for (const f of toCart) if (tMs < f.t0 + f.ms && shown[f.level] > 0) shown[f.level]--;
+    return shown;
+  }
+
+  // A few of a harvest's fruit, arcing down the mountain into the cart.
+  function sendToCart(ti, col, span, level, count) {
+    if (getSettings().reducedMotion) return;
+    const g = plotGeom(ti, col, span);
+    const box = cartBox();
+    const t0 = performance.now();
+    for (let i = 0; i < Math.min(count, 4); i++) {
+      toCart.push({
+        level, t0: t0 + i * 90, ms: 650 + Math.min(900, Math.abs(box.y - g.baseY) * 0.9),
+        x: g.cx + (i - 1.5) * 6, y: g.baseY - g.h * 0.6,
+        tx: box.x + box.w * 0.5 + (i - 1.5) * 4, ty: box.y + box.h * 0.45,
+      });
+    }
+  }
+
+  function drawToCart(tMs) {
+    for (let i = toCart.length - 1; i >= 0; i--) {
+      const f = toCart[i];
+      const u = (tMs - f.t0) / f.ms;
+      if (u >= 1) { toCart.splice(i, 1); continue; }
+      if (u < 0) continue;
+      // up out of the plant, then a long fall down the mountain
+      const e = u * u * (3 - 2 * u);
+      const x = f.x + (f.tx - f.x) * e;
+      const y = f.y + (f.ty - f.y) * (u * u) - Math.sin(u * Math.PI) * 26;
+      const r = 4.5 - u * 1.2;
+      const worldR = radiusOf(f.level);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(r / worldR, r / worldR);
+      paintFruit(ctx, f.level, worldR);
+      ctx.restore();
+    }
+  }
+
+  // A run of sparkles along a shelf's row of tiles, out from the stream: the
+  // channel filling, the sprinkler's pipe going in, the new terrace being
+  // pegged out. Under reduced motion there is no run — the thing is simply
+  // there, and its float says so.
+  function drawSweeps(tMs, motion) {
+    for (let i = sweeps.length - 1; i >= 0; i--) {
+      const s = sweeps[i];
+      const u = (tMs - s.t0) / s.ms;
+      if (u >= 1 || !motion) { sweeps.splice(i, 1); continue; }
+      if (u < 0) continue;
+      const a = tileGeom(s.ti, 0), b = tileGeom(s.ti, COLS - 1);
+      const x0 = a.x, x1 = b.x + b.w;
+      const head = x0 + (x1 - x0) * Math.min(1, u * 1.25);
+      for (let k = 0; k < 7; k++) {
+        const x = head - k * 9;
+        if (x < x0) break;
+        const y = groundYAt(s.ti, x) - LAYOUT.setback - 8 - Math.sin((x - x0) / 11 + k) * 3;
+        ctx.globalAlpha = (1 - k / 7) * (1 - Math.max(0, u - 0.8) / 0.2);
+        sparkleAt(x, y, 3.6 - k * 0.35);
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function sparkleAt(x, y, r) {
+    ctx.fillStyle = '#ffd97a';
+    ctx.beginPath();
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2, b = a + Math.PI / 4;
+      ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+      ctx.lineTo(x + Math.cos(b) * r * 0.28, y + Math.sin(b) * r * 0.28);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // What a new rank opened, as pictures: each pops in under the "Rank N!"
+  // float, one after another, holds, and drifts up and away. The seed is the
+  // real fruit and the kit is its own painting — the same pictures the shop
+  // will show them under, so the player recognises them there.
+  function drawUnlockFlights(tMs, camY, motion) {
+    for (let i = unlockFlights.length - 1; i >= 0; i--) {
+      const f = unlockFlights[i];
+      const life = 3400;
+      const u = (tMs - f.t0) / life;
+      if (u >= 1) { unlockFlights.splice(i, 1); continue; }
+      if (u < 0) continue;
+      const n = f.keys.length;
+      const gap = Math.min(64, (LAYOUT.width - 40) / Math.max(1, n));
+      f.keys.forEach((key, j) => {
+        const local = Math.max(0, Math.min(1, (u - 0.12 * j / Math.max(1, n)) / 0.9));
+        if (local <= 0) return;
+        const pop = local < 0.12 ? local / 0.12 : 1;
+        const scale = motion ? 0.6 + 0.4 * Math.min(1, pop * 1.15) : 1;
+        const rise = motion ? Math.max(0, local - 0.7) * 60 : 0;
+        const alpha = local > 0.8 ? (1 - local) / 0.2 : Math.min(1, pop * 1.5);
+        const x = LAYOUT.width / 2 + (j - (n - 1) / 2) * gap;
+        const y = camY + viewH * 0.35 + 52 - rise;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.translate(x, y);
+        ctx.scale(scale, scale);
+        ctx.fillStyle = 'rgba(47, 38, 25, 0.82)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffd97a';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        if (key.startsWith('seed:')) {
+          const level = Number(key.slice(5));
+          const r = radiusOf(level);
+          const k = 13 / r;
+          ctx.translate(0, 2);
+          ctx.scale(k, k);
+          paintFruit(ctx, level, r);
+        } else {
+          ctx.translate(0, 25 * 0.12);
+          paintKitIcon(ctx, iconOfUnlock(key), 46);
+        }
+        ctx.restore();
+      });
+    }
+  }
+
+  function iconOfUnlock(key) {
+    const [type, k] = key.split(':');
+    if (type === 'structure') return k;
+    if (type === 'terrace') return 'terrace';
+    return k;                        // channel, sprinkler, irrigation
+  }
+
+  // One shelf's ground and everything standing on it, back to front: the
+  // channel along the back of the shelf, then what stands in the nooks (it
+  // leans in behind the plants either side), then the ground tile by tile,
+  // then the plants.
   function drawShelf(c, ti, terrace, plots, tMs, motion, anyRipe, canSowAny, now) {
     const watered = !!(c.farm.irrigation || terrace.sprinkler);
-    // the ground first, tile by tile — bare tiles get the lit rim that says
-    // "plant here", and every tile shows how wet its soil is
+    if (terrace.channel) drawChannel(terrace, ti, tMs, motion);
+    for (let k = 0; k < NOOKS; k++) {
+      const kind = terrace.nooks[k];
+      if (kind) drawNook(ti, k, kind, tMs, motion);
+    }
+    // the ground — bare tiles get the lit rim that says "plant here", and
+    // every tile shows how wet its soil is; ground not yet made shows how far
+    // it has got
     for (let col = 0; col < COLS; col++) {
       const t = tileGeom(ti, col);
       const p = plotAt(c.farm, ti, col);
@@ -267,20 +456,70 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       const w = p ? plotGeom(ti, p.col, p.span).w : t.w;
       const cx = p ? plotGeom(ti, p.col, p.span).cx : t.cx;
       const wet = watered || (p && isPlant(p) && p.wateredUntilMs > now);
+      const moisture = p ? moistureFor(terrace, ti, p.col, p.span) : moistureAt(terrace, ti, col);
+      const ground = terrace.ground[col];
       ctx.save();
-      ctx.translate(cx, groundYAt(ti, cx));
+      ctx.translate(cx, groundYAt(ti, cx) - LAYOUT.setback);
       // the soil lies along the hill; the plants on it stand upright
       ctx.save();
       ctx.rotate(Math.atan2(groundYAt(ti, cx + w / 2) - groundYAt(ti, cx - w / 2), w));
-      paintSoil(ctx, w, LAYOUT.soilH + 2, {
-        wet, bare: !p, moisture: p ? moistureFor(terrace, ti, p.col, p.span) : moistureAt(terrace, ti, col),
-      });
+      if (!p && ground < TILLED) {
+        paintRoughGround(ctx, w, LAYOUT.soilH + 2, ground, { seed: seedOf(ti, col), moisture, tMs, motion });
+      } else {
+        paintSoil(ctx, w, LAYOUT.soilH + 2, { wet, bare: !p, moisture });
+        if (!p && terrace.rocks[col]) {
+          ctx.translate(0, -LAYOUT.soilH - 1);
+          paintStone(ctx, w, seedOf(ti, col));
+        }
+      }
       ctx.restore();
-      if (!p && canSowAny && !moving) paintPlantHint(ctx, LAYOUT.plantH, tMs, motion);
+      if (!p && canSowAny && !moving && isSowable(c.farm, ti, col)) paintPlantHint(ctx, LAYOUT.plantH, tMs, motion);
       ctx.restore();
     }
     for (const plot of terrace.plots) drawPlot(c, ti, plot, watered, tMs, motion, anyRipe, now);
-    if (moving) drawMoveOverlay(c, ti);
+    if (moving) drawMoveOverlay(c, ti, tMs, motion);
+  }
+
+  // The channel: a cut along the back of the shelf from the stream's bank out to
+  // the end of the row, on whichever side(s) the shelf's tiles are, with its
+  // gate at the water.
+  function drawChannel(terrace, ti, tMs, motion) {
+    const th = farmThemeOf(getSettings());
+    const { lo, hi } = streamCrossing(ti);
+    const back = -SHELF_H - 1.5;                    // the back edge of the shelf's earth
+    const runs = [];
+    const first = tileGeom(ti, 0), last = tileGeom(ti, COLS - 1);
+    const trace = (a, b) => {
+      const pts = [];
+      const n = Math.max(2, Math.ceil(Math.abs(b - a) / 6));
+      for (let i = 0; i <= n; i++) {
+        const x = a + (b - a) * (i / n);
+        pts.push([x, groundYAt(ti, x) + back]);
+      }
+      return pts;
+    };
+    if (first.x < lo) runs.push(trace(lo - 1, first.x + 2));
+    if (last.x + last.w > hi) runs.push(trace(hi + 1, last.x + last.w - 2));
+    paintChannel(ctx, runs, { open: terrace.channelOpen, tMs, motion, water: th.stream, light: th.streamLight });
+    for (const pts of runs) {
+      const [x, y] = pts[0];
+      ctx.save();
+      ctx.translate(x + (pts[1][0] > x ? 1.5 : -1.5), y + 2);
+      paintSluice(ctx, terrace.channelOpen, pts[1][0] > x ? 1 : -1);
+      ctx.restore();
+    }
+  }
+
+  // What stands in nook k: set a little back and a little smaller than the
+  // plants either side, which it stands between and behind.
+  function drawNook(ti, k, kind, tMs, motion) {
+    const n = nookGeom(ti, k);
+    const isMoving = moving && moving.nook && moving.ti === ti && moving.k === k;
+    ctx.save();
+    ctx.translate(n.cx, n.baseY - LAYOUT.soilH * 0.55);
+    if (isMoving) ctx.globalAlpha = 0.45 + 0.25 * Math.sin(tMs / 180);
+    paintStructure(ctx, kind, LAYOUT.nookW, 48, { tMs, motion, seed: seedOf(ti, k) + 3 });
+    ctx.restore();
   }
 
   // A plot's identity, as one integer: phases the sway and the blinks so a
@@ -290,52 +529,57 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
 
   function drawPlot(c, ti, plot, watered, tMs, motion, anyRipe, now) {
     const g = plotGeom(ti, plot.col, plot.span);
-    const isMoving = moving && moving.ti === ti && moving.col === plot.col;
+    const isMoving = moving && !moving.nook && !moving.kit && moving.ti === ti && moving.col === plot.col;
     ctx.save();
-    ctx.translate(g.cx, g.groundY);
+    ctx.translate(g.cx, g.baseY);
     if (isMoving) ctx.globalAlpha = 0.45 + 0.25 * Math.sin(tMs / 180);
-    if (isStructure(plot.kind)) {
-      paintStructure(ctx, plot.kind, g.w, g.h, { tMs, motion, seed: seedOf(ti, plot.col) });
-    } else {
-      const ripe = isRipe(plot);
-      // the ring is a glance-at gauge: one size for every plot, however tall
-      // the plant over it is allowed to grow
-      if (!ripe) paintProgressRing(ctx, LAYOUT.plantH * 0.8, progressOf(plot));
-      paintPlant(ctx, {
-        kind: plot.kind, level: plot.level, progress: progressOf(plot),
-        mature: plot.mature, ripe, span: plot.span, w: g.w,
-      }, g.h, { tMs, motion, seed: seedOf(ti, plot.col) });
-      // Thirst glints only when nothing anywhere is ripe — the same "one tap,
-      // here" as a ripe glint, kept from twinkling at a farm in full production.
-      const wet = watered || plot.wateredUntilMs > now;
-      if (!moving && !anyRipe && !wet && !ripe) paintGlint(ctx, g.h * 0.7, tMs, motion);
-    }
+    const ripe = isRipe(plot);
+    // the ring is a glance-at gauge: one size for every plot, however tall
+    // the plant over it is allowed to grow
+    if (!ripe) paintProgressRing(ctx, LAYOUT.plantH * 0.8, progressOf(plot));
+    // A plant is drawn a little wider than its tiles — it leans out over half
+    // of each nook beside it — so the shelf reads as a row of plants with
+    // things tucked in between, not as plants in boxes.
+    paintPlant(ctx, {
+      kind: plot.kind, level: plot.level, progress: progressOf(plot),
+      mature: plot.mature, ripe, span: plot.span, w: g.w + LAYOUT.tileGap * 0.5,
+    }, g.h, { tMs, motion, seed: seedOf(ti, plot.col) });
+    // Thirst glints only when nothing anywhere is ripe — the same "one tap,
+    // here" as a ripe glint, kept from twinkling at a farm in full production.
+    const wet = watered || plot.wateredUntilMs > now;
+    if (!moving && !anyRipe && !wet && !ripe) paintGlint(ctx, g.h * 0.7, tMs, motion);
     ctx.restore();
   }
 
-  // While something is being moved, every tile on every shelf you own says how
-  // it would do there — or nothing, if it would not fit.
-  function drawMoveOverlay(c, ti) {
+  // While a plant is being moved, every tile on every shelf you own says how it
+  // would do there — or nothing, if it would not fit. While a structure is
+  // being placed, every nook it could go in lights up instead.
+  function drawMoveOverlay(c, ti, tMs, motion) {
+    if (moving.nook || moving.kit) {
+      for (let k = 0; k < NOOKS; k++) {
+        const self = moving.nook && moving.ti === ti && moving.k === k;
+        if (!self && !canPlaceInNook(c.farm, ti, k)) {         // null means it can go here
+          const n = nookGeom(ti, k);
+          const reach = (plotAt(c.farm, ti, k) ? 1 : 0) + (plotAt(c.farm, ti, k + 1) ? 1 : 0);
+          ctx.save();
+          ctx.translate(n.cx, n.baseY - LAYOUT.soilH * 0.5);
+          paintNookTarget(ctx, 7, reach, tMs, motion);
+          ctx.restore();
+        }
+      }
+      return;
+    }
     const from = plotAt(c.farm, moving.ti, moving.col);
     if (!from) return;
-    const what = isStructure(from.kind) ? from.kind : from.level;
     // Badges sit on the face of the shelf's wall, under the tile they are
     // about, so they never hide the plants the player is arranging around.
     for (let col = 0; col < COLS; col++) {
-      const anchor = anchorFor(c.farm, ti, col, what, ti === moving.ti ? from : null);
+      const anchor = anchorFor(c.farm, ti, col, from.level, ti === moving.ti ? from : null);
       if (anchor == null) continue;                       // would not fit: say nothing
       const t = tileGeom(ti, col);
       ctx.save();
       ctx.translate(t.cx, t.groundY + LAYOUT.wallH * 0.5);
-      if (isStructure(what)) {
-        ctx.globalAlpha = 0.85;
-        ctx.fillStyle = '#fff3c4';
-        ctx.beginPath();
-        ctx.arc(0, 0, 4, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        paintFitBadge(ctx, fitOf(c.farm, ti, anchor, what, from).grade, 15);
-      }
+      paintFitBadge(ctx, fitOf(c.farm, ti, anchor, from.level, from).grade, 15);
       ctx.restore();
     }
   }
@@ -344,8 +588,8 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const p = plotAt(c.farm, ti, col);
     const g = plotGeom(ti, col, p ? p.span : 1);
     ctx.save();
-    ctx.translate(g.cx, g.groundY);
-    paintCountdown(ctx, countdown(ms), g.h);
+    ctx.translate(g.cx, g.baseY);
+    paintCountdown(ctx, countdown(ms), LAYOUT.plantH * 0.8, { level: p ? p.level : null });
     ctx.restore();
   }
 
@@ -389,6 +633,30 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     ctx.globalAlpha = 1;
   }
 
+  // ── the dig ────────────────────────────────────────────────────────────
+  // A puff of earth (and for a stone, a few chips of it) off a worked tile.
+  // Same droplet machinery as the pour, in the ground's own colours.
+  function puff(ti, col, stone) {
+    const t = tileGeom(ti, col);
+    burst(t.cx, t.baseY - LAYOUT.soilH, stone ? ['#a59c8b', '#7b7366', '#cbc3b1'] : ['#9a7551', '#7a5c3c', '#c9b48a']);
+  }
+
+  function burst(x, y, colors, n = 12, speed = 26) {
+    if (getSettings().reducedMotion) return;
+    const t0 = performance.now();
+    for (let i = 0; i < n; i++) {
+      const a = -Math.PI * (0.15 + 0.7 * (i / (n - 1)));
+      const sp = speed + (i * 37 % 19);
+      fx.droplets.push({
+        x: x + (i % 5 - 2) * 3, y,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        r: 0.9 + (i % 3) * 0.45,
+        color: colors[i % 3],
+        t0: t0 + (i % 4) * 25, life: 480,
+      });
+    }
+  }
+
   // ── the pour ───────────────────────────────────────────────────────────
   // Reduced motion gets the soil darkening and nothing that flies.
   function pour(ti, col, span) {
@@ -399,7 +667,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     for (let i = 0; i < 10; i++) {
       const u = i / 10;
       fx.droplets.push({
-        x: g.cx - g.w * 0.34, y: g.groundY - LAYOUT.plantH * 0.95,
+        x: g.cx - g.w * 0.34, y: g.baseY - LAYOUT.plantH * 0.95,
         vx: 40 + u * 26, vy: -30 + u * 20,
         r: 1.1 + (i % 3) * 0.5,
         color: i % 3 === 0 ? th.shimmer : th.stream,
@@ -411,7 +679,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   function float(ti, col, span, text, color, dy = 0) {
     const g = plotGeom(ti, col, span);
     fx.floats.push({
-      x: g.cx, y: g.groundY - g.h * 0.8 - dy, t0: performance.now(), life: FX.floatMs * 1.3,
+      x: g.cx, y: g.baseY - g.h * 0.8 - dy, t0: performance.now(), life: FX.floatMs * 1.3,
       text, scale: 1.05, color: color || null,
     });
   }
@@ -440,10 +708,61 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const forSale = forSaleIndex(c);
     if (forSale != null && inBox(forSaleBox(forSale), x, y)) { showTerrace(forSale); return; }
 
+    // the cart at the foot of the mountain: the stall, stowed — it goes to market
+    if (inBox(cartBox(), x, y)) { tapCart(c); return; }
+
     if (!c.farm) return;
+    // What the player SEES under their finger wins. A plant first — a tree's
+    // crown rises past its own shelf's band and over the shelf above, and a tap
+    // on the fruit is a tap on the tree, not on the ground behind it — unless
+    // a structure stands in a nook on the same shelf right there (tight reach,
+    // so the plants either side keep their own taps). Then bare ground.
+    const plantHit = plantAtPoint(c, x, y);
+    const nook = nookAtPoint(x, y, c.farm.terraces.length, LAYOUT.nookTap);
+    const nookHit = nook && structureAt(c.farm, nook.ti, nook.k) ? nook : null;
+    if (nookHit && (!plantHit || plantHit.ti >= nookHit.ti)) { showNook(nookHit.ti, nookHit.k); return; }
+    if (plantHit) { tapTile(plantHit.ti, plantHit.col); return; }
     const hit = tileAtPoint(x, y, c.farm.terraces.length);
     if (!hit) return;
     tapTile(hit.ti, hit.col);
+  }
+
+  // How much of its height budget a plant fills at each growth stage — the
+  // part of the picture a finger can land on.
+  const STAGE_REACH = { seed: 0.3, sprout: 0.55, sapling: 0.6, young: 0.8 };
+
+  // The plant drawn under world point (x, y), or null: a box over its tiles
+  // (and the half-nooks it leans over), from a little below its ground line up
+  // to the top of what it currently is. Lower shelves are drawn over higher
+  // ones, so they are asked first.
+  function plantAtPoint(c, x, y) {
+    for (let ti = 0; ti < c.farm.terraces.length; ti++) {
+      for (const plot of c.farm.terraces[ti].plots) {
+        const g = plotGeom(ti, plot.col, plot.span);
+        const half = (g.w + LAYOUT.tileGap * 0.5) / 2;
+        if (x < g.cx - half || x > g.cx + half) continue;
+        const stage = stageOf({ kind: plot.kind, progress: progressOf(plot), mature: plot.mature, ripe: isRipe(plot) });
+        const top = g.baseY - g.h * (STAGE_REACH[stage] ?? 1.05);
+        if (y >= top && y <= g.groundY + LAYOUT.wallH * 0.5) return { ti, col: plot.col };
+      }
+    }
+    return null;
+  }
+
+  function tapCart(c) {
+    if (canGoToMarket(c)) {
+      // the Market button's own handler if the host was given it; otherwise
+      // press the button — a loaded cart must never claim to be empty
+      if (onGoToMarket) onGoToMarket();
+      else if (typeof $('to-market').click === 'function') $('to-market').click();
+      return;
+    }
+    sfx('menu-click');
+    const b = cartBox();
+    fx.floats.push({
+      x: b.x + b.w / 2, y: b.y - 4, t0: performance.now(), life: FX.floatMs,
+      text: c.farm ? 'Empty — pick something 空' : 'Empty 空', scale: 0.85, color: null,
+    });
   }
 
   function tapTile(ti, col) {
@@ -451,7 +770,26 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const plot = plotAt(c.farm, ti, col);
     if (plot && isRipe(plot)) { doHarvest(ti, plot.col); return; }
     if (plot && needsWater(c.farm, ti, plot.col, wallNow())) { doWater(ti, plot.col); return; }
+    if (!plot && needsWork(c.farm, ti, col)) { doWork(ti, col); return; }
     showPlot(ti, col);
+  }
+
+  const WORK_WORDS = {
+    stone: 'Stone off 捡石', cleared: 'Cleared 清理', conditioned: 'Conditioned 改土', tilled: 'Tilled 翻土',
+  };
+
+  function doWork(ti, col, quiet = false) {
+    const c = save.get();
+    const did = workGround(c.farm, ti, col, wallNow());
+    if (!did) return null;
+    puff(ti, col, did === 'stone' || did === 'cleared');
+    if (!quiet) {
+      sfx('till');
+      float(ti, col, 1, WORK_WORDS[did], did === 'tilled' ? '#9fd36a' : null);
+    }
+    save.touch();
+    if (!quiet) refresh();
+    return did;
   }
 
   function doHarvest(ti, col, quiet = false) {
@@ -462,6 +800,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     if (!picked) return null;
     const got = harvestInto(c, picked, rng);
     if (!quiet) sfx('harvest', { level: picked.level });
+    sendToCart(ti, col, span, picked.level, picked.count);
     float(ti, col, span, `+${picked.count} ${FRUITS[picked.level - 1].name}`);
     if (got && got.xp) float(ti, col, span, `+${got.xp} XP`, '#9fd36a', 16);
     if (got && got.bonusSeed != null) {
@@ -505,6 +844,20 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     refresh();
   }
 
+  // One job on every tile that wants one: a new shelf is three presses — clear
+  // it, condition it, till it — and the stones come off in the same sweep.
+  function workAll() {
+    const c = save.get();
+    evaluateFarm(c.farm, wallNow());
+    let any = false;
+    for (const { ti, col } of tilesNeedingWork(c.farm)) {
+      if (plotAt(c.farm, ti, col)) continue;
+      any = !!doWork(ti, col, true) || any;
+    }
+    if (any) sfx('till');
+    refresh();
+  }
+
   function waterAll() {
     const c = save.get();
     const now = wallNow();
@@ -519,6 +872,12 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
 
   function celebrateRank(rank) {
     const info = rankInfo(rank);
+    const keys = unlocksAt(rank).map((u) => `${u.type}:${u.key}`);
+    for (const k of keys) fresh.add(k);
+    if (keys.length) {
+      unlockFlights.push({ keys, t0: performance.now() + 500 });
+      $('to-shop').classList.add('fresh');
+    }
     sfx('terrace-fanfare');
     fx.floats.push({
       x: LAYOUT.width / 2, y: (scrollY ?? 0) + viewH * 0.35, t0: performance.now(), life: FX.floatMs * 2.6,
@@ -532,6 +891,43 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     }
   }
 
+  // ── paying ─────────────────────────────────────────────────────────────
+  // Every purchase on the farm goes through here, so every one of them is
+  // FELT: the coin sound, the cash figure ticking with a flash, and the price
+  // drifting off it. Returns false (and does nothing) if it cannot be paid.
+  function pay(c, price) {
+    if (!spend(c, price)) return false;
+    sfx('coin');
+    const el = $('farm-cash');
+    el.textContent = money(c.cash);
+    el.classList.remove('spent');
+    void el.offsetWidth;
+    el.classList.add('spent');
+    fx.floats.push({
+      x: LAYOUT.width * 0.16, y: (scrollY ?? 0) + 16, t0: performance.now(), life: FX.floatMs * 1.1,
+      text: `−${money(price)}元`, scale: 0.9, color: '#f0a08f',
+    });
+    return true;
+  }
+
+  // Bring a shelf into view and run the sparkle along it — what an install
+  // looks like.
+  function showOff(ti, label) {
+    const to = scrollToTerrace(ti, viewH);
+    if (!getSettings().reducedMotion && scrollY != null && Math.abs(to - scrollY) > 4) {
+      pan = { t0: performance.now(), from: scrollY, to, ms: 700 };
+      scrollY = to;
+    } else scrollY = to;
+    sweeps.push({ ti, t0: performance.now() + 450, ms: 1100 });
+    if (label) {
+      const t = tileGeom(ti, 2);
+      fx.floats.push({
+        x: LAYOUT.width / 2, y: t.baseY - 40, t0: performance.now() + 450, life: FX.floatMs * 1.5,
+        text: label, scale: 1.15, color: '#ffd97a',
+      });
+    }
+  }
+
   // ── moving ─────────────────────────────────────────────────────────────
 
   function startMove(ti, col) {
@@ -540,10 +936,17 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     if (!plot) return;
     moving = { ti, col: plot.col };
     closeSheets();
-    const name = isStructure(plot.kind) ? STRUCTURES[plot.kind].name : `${FRUITS[plot.level - 1].name}`;
-    $('move-text').textContent = isStructure(plot.kind)
-      ? `Moving the ${name.toLowerCase()} — tap where it should go`
-      : `Moving the ${name.toLowerCase()} — tap a spot. More stars, better growing.`;
+    $('move-text').textContent = `Moving the ${FRUITS[plot.level - 1].name.toLowerCase()} — tap a spot. More stars, better growing.`;
+    refresh();
+  }
+
+  // A structure is placed by nook: out of the drawer (`kind`) or out of the
+  // nook it stands in (`ti`, `k`).
+  function startPlacing(kind, ti = null, k = null) {
+    moving = ti == null ? { kit: kind } : { ti, k, nook: true };
+    closeSheets();
+    const name = STRUCTURES[kind].name.toLowerCase();
+    $('move-text').textContent = `Placing the ${name} — tap a lit nook between two plants`;
     refresh();
   }
 
@@ -552,7 +955,28 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     refresh();
   }
 
+  // A tap while placing a structure goes to the nearest nook it could stand in
+  // on the shelf that was tapped — a generous reach, since nooks are the only
+  // targets.
+  function tapWhilePlacing(c, x, y) {
+    const hit = nookAtPoint(x, y, c.farm.terraces.length, LAYOUT.tileW * 0.75);
+    if (!hit) { sfx('menu-click'); return; }
+    const now = wallNow();
+    if (moving.nook) {
+      if (hit.ti === moving.ti && hit.k === moving.k) { endMove(); return; }   // set it back down
+      if (!moveStructure(c.farm, moving.ti, moving.k, hit.ti, hit.k, now)) { sfx('menu-click'); return; }
+    } else {
+      if (canPlaceInNook(c.farm, hit.ti, hit.k) || !takeKit(c, moving.kit)) { sfx('menu-click'); return; }
+      if (!placeStructure(c.farm, hit.ti, hit.k, moving.kit, now)) { addKit(c, moving.kit, 1); sfx('menu-click'); return; }
+    }
+    sfx('buy');
+    save.touch();
+    moving = null;
+    refresh();
+  }
+
   function tapWhileMoving(c, x, y) {
+    if (moving.nook || moving.kit) { tapWhilePlacing(c, x, y); return; }
     const hit = tileAtPoint(x, y, c.farm.terraces.length);
     if (!hit) return;
     if (hit.ti === moving.ti) {
@@ -563,7 +987,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const landed = move(c.farm, moving.ti, moving.col, hit.ti, hit.col, wallNow());
     if (landed == null) { sfx('menu-click'); return; }  // doesn't fit there: keep holding it
     const plot = plotAt(c.farm, hit.ti, landed);
-    sfx('plant', { level: plot && plot.level ? plot.level : 1 });
+    sfx('plant', { level: plot ? plot.level : 1 });
     save.touch();
     moving = null;
     refresh();
@@ -592,6 +1016,169 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     paintCards();       // the sheet is up NOW, so its chips finally have a size
   }
 
+  // A structure's drawer: what it does for whom, and the two things to do with
+  // it.
+  function showNook(ti, k) {
+    const c = save.get();
+    const kind = structureAt(c.farm, ti, k);
+    if (!kind) return;
+    open = null;
+    showSheet('plot');
+    const s = STRUCTURES[kind];
+    $('plot-title').textContent = `${s.name} ${s.hanzi}`;
+    $('plot-spot').hidden = true;
+    const helps = [plotAt(c.farm, ti, k), plotAt(c.farm, ti, k + 1)].filter(Boolean)
+      .map((p) => FRUITS[p.level - 1].name.toLowerCase());
+    $('plot-note').textContent = `${s.note}. ${helps.length
+      ? `Helping the ${[...new Set(helps)].join(' and the ')} beside it.`
+      : 'Nothing planted beside it yet — it helps the tiles either side.'}`;
+    $('plot-seeds').textContent = '';
+    rows($('plot-rows'), [
+      {
+        label: 'Move it', hanzi: '移动', price: null, can: true, note: 'To any free nook on the mountain', icon: 'move',
+        go: () => startPlacing(kind, ti, k),
+      },
+      {
+        label: 'Take it up', hanzi: '收起', price: null, can: true, note: 'Back in the drawer', icon: 'dig',
+        go: () => {
+          const got = takeStructure(c.farm, ti, k, wallNow());
+          if (got) addKit(c, got, 1);
+          sfx('plant', { level: 1 });
+          save.touch();
+          closeSheets();
+          refresh();
+        },
+      },
+    ]);
+  }
+
+  // ── the spot panel ─────────────────────────────────────────────────────
+  // What the plot sheet used to say in a sentence — "★☆☆☆ Poor spot: Valley ·
+  // Wet soil. Likes hillside, dry soil. Bears 5, grows ×0.89 (variety +5%)" —
+  // drawn instead: the plant as it stands, how far along it is, and two
+  // three-step gauges, altitude and soil, with a dot on where it IS and a heart
+  // on what it LIKES. A poor spot is a dot and a heart two cells apart; nobody
+  // has to read "Valley" against "hillside" to see that.
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function gauge(icon, scale, here, likes, labels, names) {
+    const g = el('div', 'gauge');
+    g.appendChild(el('span', 'gauge-icon', icon));
+    scale.forEach((step, i) => {
+      const cls = ['gauge-cell'];
+      if (step === here) cls.push('here');
+      if (likes === step) cls.push('likes');
+      if (likes === 'any') cls.push('likes-any');
+      const cell = el('span', cls.join(' '), labels[i]);
+      cell.setAttribute('title', names[i]);
+      g.appendChild(cell);
+    });
+    return g;
+  }
+
+  function buildSpot(c, ti, col, plot) {
+    const box = $('plot-spot');
+    box.textContent = '';
+    box.hidden = false;
+    art.set('plot-spot', []);
+    const terrace = c.farm.terraces[ti];
+    const at = plot ? plot.col : col;
+    const span = plot ? plot.span : 1;
+    const altitude = altitudeOf(ti);
+    const moisture = moistureFor(terrace, ti, at, span);
+    const likes = plot ? farmOf(plot.level) : null;
+    const now = wallNow();
+
+    const portrait = sized(el('canvas', 'spot-art'), 5.2);
+    portrait.setAttribute('role', 'img');
+    withArt('plot-spot', portrait, (cv) => paintPortrait(cv, c, ti, at, plot));
+    const body = el('div', 'spot-body');
+
+    if (plot) {
+      const fit = fitOf(c.farm, ti, plot.col, plot.level, plot);
+      const info = gradeInfo(fit.grade);
+      const left = msUntilRipeAt(c.farm, ti, plot.col, now);
+      const ripe = isRipe(plot);
+      const dry = needsWater(c.farm, ti, plot.col, now);
+      const status = el('div', `spot-status${ripe ? ' ripe' : dry ? ' dry' : ''}`);
+      status.appendChild(el('span', 'spot-time', ripe ? '✨ Ripe' : dry || left == null ? '💧 Thirsty' : `⏱ ${countdown(left)}`));
+      const bar = el('span', 'spot-bar');
+      const fill = el('i');
+      fill.style.width = `${Math.round(progressOf(plot) * 100)}%`;
+      bar.appendChild(fill);
+      status.appendChild(bar);
+      body.appendChild(status);
+      const grade = el('div', `spot-grade g${fit.grade + 2}`);
+      grade.appendChild(el('span', 'spot-stars', STARS(info.stars)));
+      grade.appendChild(el('span', 'spot-grade-name', `${info.name} ${info.hanzi}`));
+      body.appendChild(grade);
+      body.appendChild(gauge('⛰', ALTITUDES, altitude, likes.alt, ['谷', '腰', '高'], ['Valley', 'Hillside', 'Ridge']));
+      body.appendChild(gauge('💧', MOISTURES, moisture, likes.water, ['干', '润', '湿'], ['Dry', 'Damp', 'Wet']));
+      // what it bears and how fast, and who is helping
+      const yields = el('div', 'spot-yield');
+      const chip = sized(el('canvas', 'spot-fruit'), 1.5);
+      withArt('plot-spot', chip, (cv) => paintChip(cv, plot.level, 0.32));
+      yields.appendChild(chip);
+      yields.appendChild(el('b', null, `×${fit.yield}`));
+      yields.appendChild(el('span', `spot-speed${fit.speed >= 1 ? ' up' : ' down'}`, `${fit.speed >= 1 ? '▲' : '▼'} ${Math.round(fit.speed * 100)}% speed`));
+      const helpers = [];
+      if (fit.bees) helpers.push(['beehive', `+${Math.round(TUNING.beeYieldBonus * 100)}%`]);
+      if (fit.compost) helpers.push(['compost', `+${Math.round(TUNING.compostSpeed * 100)}%`]);
+      if (terrace.channel && terrace.channelOpen) helpers.push(['channel', '💧']);
+      for (const [key, text] of helpers) {
+        const badge = el('span', 'spot-badge');
+        const pic = sized(el('canvas', 'badge-art'), 1.4);
+        withArt('plot-spot', pic, iconPainter(key));
+        badge.append(pic, el('span', null, text));
+        yields.appendChild(badge);
+      }
+      if (fit.variety) yields.appendChild(el('span', 'spot-badge text', `🌱 +${fit.variety * Math.round(TUNING.varietySpeed * 100)}%`));
+      body.appendChild(yields);
+      portrait.setAttribute('aria-label', FRUITS[plot.level - 1].name);
+    } else {
+      body.appendChild(gauge('⛰', ALTITUDES, altitude, null, ['谷', '腰', '高'], ['Valley', 'Hillside', 'Ridge']));
+      body.appendChild(gauge('💧', MOISTURES, moisture, null, ['干', '润', '湿'], ['Dry', 'Damp', 'Wet']));
+      box.setAttribute('aria-label', spotLine(terrace, ti, col, 1));
+      portrait.setAttribute('aria-label', 'Bare ground');
+    }
+    box.append(portrait, body);
+  }
+
+  // The plant on its own bed, still, at the stage it is at — or the bare bed.
+  function paintPortrait(cv, c, ti, col, plot) {
+    withChip(cv, (cx, size) => {
+      const terrace = c.farm.terraces[ti];
+      const span = plot ? plot.span : 1;
+      const g = plotGeom(ti, col, span);
+      const w = g.w + LAYOUT.tileGap * 0.5;
+      // framed on the plant as it is NOW: a seedling fills the frame as well
+      // as a grown tree does
+      const reach = plot ? (STAGE_REACH[stageOf({
+        kind: plot.kind, progress: progressOf(plot), mature: plot.mature, ripe: isRipe(plot),
+      })] ?? 1.05) : 0.3;
+      // (a close-up of a young one may crop its bed at the sides; a grown one
+      // fits whole)
+      const k = Math.min((size * 0.82) / (g.h * reach + LAYOUT.soilH), reach >= 1 ? (size * 0.92) / w : Infinity);
+      cx.translate(0, size * 0.4);
+      cx.scale(k, k);
+      paintSoil(cx, w * 0.9, LAYOUT.soilH + 2, {
+        bare: !plot, moisture: moistureFor(terrace, ti, col, span),
+        wet: !!plot && (plot.wateredUntilMs > wallNow() || !!(c.farm.irrigation || terrace.sprinkler)),
+      });
+      if (plot) {
+        paintPlant(cx, {
+          kind: plot.kind, level: plot.level, progress: progressOf(plot),
+          mature: plot.mature, ripe: isRipe(plot), span: plot.span, w,
+        }, g.h, { tMs: 0, motion: false, seed: seedOf(ti, plot.col) });
+      }
+    });
+  }
+
   function spotLine(terrace, ti, col, span) {
     const alt = ALTITUDE_NAMES[altitudeOf(ti)];
     const wet = MOISTURE_NAMES[moistureFor(terrace, ti, col, span)];
@@ -606,24 +1193,28 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const lock = first ? null : terraceLock(c, i);
     open = null;
     showSheet('plot');
+    $('plot-spot').hidden = true;
     $('plot-title').textContent = first ? 'The farm 农场' : `Terrace ${i + 1} 梯田`;
     const alt = ALTITUDE_NAMES[altitudeOf(i)];
     $('plot-note').textContent = first
       ? 'A weedy terrace with a young cherry tree, a strawberry bed halfway up, and a packet of seeds thrown in.'
       : lock
         ? `A shelf of ${alt.split(' ')[0].toLowerCase()} ground. Reach rank ${rankForTerrace(i)} (${rankInfo(rankForTerrace(i)).title}) to farm this high.`
-        : `Six more tiles of ${alt.split(' ')[0].toLowerCase()} ground, going cheap.`;
+        : `Six more tiles of ${alt.split(' ')[0].toLowerCase()} ground, going cheap — gone wild, so it wants clearing, conditioning and tilling before it takes seed.`;
     $('plot-seeds').textContent = '';
     rows($('plot-rows'), [{
-      label: first ? 'Buy the farm' : 'Buy this terrace', hanzi: '出售', price,
+      label: first ? 'Buy the farm' : 'Buy this terrace', hanzi: '出售', price, icon: 'terrace',
+      locked: lock ? rankForTerrace(i) : null,
       can: first ? canBuyFarm(c) : (!lock && canBuy(c.cash, price)),
       note: lock ? `Needs rank ${rankForTerrace(i)}` : '',
       go: () => {
         if (first) {
           if (!buyFarm(c, wallNow())) return;
         } else {
-          if (terraceLock(c, i) || !spend(c, price)) return;
+          if (terraceLock(c, i) || !pay(c, price)) return;
           addTerrace(c.farm, wallNow());
+          fresh.delete(`terrace:${i}`);
+          showOff(i, `Terrace ${i + 1} 梯田`);
         }
         sfx('terrace-fanfare');
         save.touch();
@@ -642,10 +1233,11 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     const seeds = $('plot-seeds');
     seeds.textContent = '';
     const options = [];
+    buildSpot(c, ti, col, plot);
 
     if (!plot) {
       $('plot-title').textContent = 'Bare ground 空地';
-      $('plot-note').textContent = `${spotLine(terrace, ti, col, 1)}. Plant something — the stars say how well it would grow here.`;
+      $('plot-note').textContent = 'The stars on each seed say how well it would grow here.';
       // Best spot first: the drawer is sorted by how well each seed would do
       // HERE, so the answer to "what should go on this tile" is the first card.
       const offers = [];
@@ -676,36 +1268,11 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
           },
         }));
       }
-      for (const kind of STRUCTURE_KINDS) {
-        const held = kitCount(c, kind);
-        if (held <= 0) continue;
-        const s = STRUCTURES[kind];
-        options.push({
-          label: `Place the ${s.name.toLowerCase()}`, hanzi: s.hanzi, price: null, meta: `×${held}`,
-          can: true, note: s.note,
-          go: () => {
-            if (!takeKit(c, kind)) return;
-            if (!placeStructure(c.farm, ti, col, kind, wallNow())) { addKit(c, kind, 1); return; }
-            sfx('buy');
-            save.touch();
-            closeSheets();
-            refresh();
-          },
-        });
-      }
+      options.push(...placeRows(c));
       if (!seeds.children.length && !options.length) {
         $('plot-note').textContent = `${spotLine(terrace, ti, col, 1)}. Nothing in the drawer — the shop has seeds.`;
         options.push({ label: 'Open the shop', hanzi: '商店', price: null, can: true, go: () => showShop() });
       }
-    } else if (isStructure(plot.kind)) {
-      const s = STRUCTURES[plot.kind];
-      $('plot-title').textContent = `${s.name} ${s.hanzi}`;
-      $('plot-note').textContent = `${s.note}, on this shelf.`;
-      options.push(moveRow(ti, plot.col));
-      options.push({
-        label: 'Take it up', hanzi: '收起', price: null, can: true, note: 'Back in the drawer',
-        go: () => { digUp(ti, plot.col); },
-      });
     } else {
       const fruit = FRUITS[plot.level - 1];
       const fit = fitOf(c.farm, ti, plot.col, plot.level, plot);
@@ -718,46 +1285,88 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
           : `Ready in ${countdown(left)}.`;
       const extras = [];
       if (fit.bees) extras.push('bees +fruit');
+      if (terrace.channel && terrace.channelOpen) extras.push('channel');
       if (fit.compost) extras.push('compost +speed');
       if (fit.variety) extras.push(`variety +${fit.variety * Math.round(TUNING.varietySpeed * 100)}%`);
-      $('plot-note').textContent =
-        `${status} ${STARS(info.stars)} ${info.name} spot: ${spotLine(terrace, ti, plot.col, plot.span)}. ` +
-        `${likesOf(plot.level)}.` +
-        ` Bears ${fit.yield}, grows ×${fit.speed.toFixed(2)}${extras.length ? ` (${extras.join(', ')})` : ''}.`;
+      // The whole sentence stays, for anyone reading the sheet aloud; the
+      // panel above it is the same facts as a picture.
+      $('plot-spot').setAttribute('aria-label',
+        `${status} ${info.name} spot: ${spotLine(terrace, ti, plot.col, plot.span)}. ` +
+        `${likesOf(plot.level)}. Bears ${fit.yield}, grows ×${fit.speed.toFixed(2)}` +
+        `${extras.length ? ` (${extras.join(', ')})` : ''}.`);
+      $('plot-note').textContent = '';
       if (!isRipe(plot)) {
         const price = priceOfFertilizer(plot.level);
         options.push({
-          label: 'Fertilize', hanzi: '肥料', price, can: canBuy(c.cash, price),
+          label: 'Fertilize', hanzi: '肥料', price, can: canBuy(c.cash, price), icon: 'fertilize',
           note: 'Halves the time left', go: () => {
-            if (!spend(c, price)) return;
+            if (!pay(c, price)) return;
             fertilize(c.farm, ti, plot.col, wallNow());
-            sfx('buy');
+            sfx('plant', { level: plot.level });
             save.touch();
-            showPlot(ti, plot.col);
+            closeSheets();
+            const g = plotGeom(ti, plot.col, plot.span);
+            burst(g.cx, g.baseY - g.h * 0.4, ['#ffd97a', '#d8bd72', '#9fd36a'], 16, 34);
+            const left = msUntilRipeAt(c.farm, ti, plot.col, wallNow());
+            float(ti, plot.col, plot.span, left ? `⏱ ${countdown(left)}` : 'Ripe!', '#ffd97a');
             refresh();
           },
         });
       }
       options.push(moveRow(ti, plot.col));
       options.push({
-        label: 'Dig it up', hanzi: '挖起', price: null, can: true,
+        label: 'Dig up', hanzi: '挖起', price: null, can: true, icon: 'dig',
         note: plot.kind === 'bed' ? 'Seed back in the drawer' : 'Back to a sapling, in the drawer',
         go: () => { digUp(ti, plot.col); },
       });
+      options.push(...placeRows(c));
     }
-    if (terrace.plots.length > 1 || (terrace.plots.length === 1 && !plot)) {
+    if (terrace.channel) {
+      const shut = !terrace.channelOpen;
       options.push({
-        label: `Clear terrace ${ti + 1}`, hanzi: '清空', price: null, can: true,
+        label: shut ? 'Open channel' : 'Close channel', hanzi: '水渠', price: null, can: true,
+        icon: shut ? 'channel-open' : 'channel-shut',
+        note: shut ? 'Every tile on this shelf a step wetter' : 'Back to the soil the mountain gave it',
+        go: () => {
+          setChannel(c.farm, ti, shut, wallNow());
+          sfx('water');
+          save.touch();
+          closeSheets();
+          if (shut) showOff(ti, null);
+          refresh();
+        },
+      });
+    }
+    const things = terrace.plots.length + terrace.nooks.filter(Boolean).length;
+    if (things > 1 || (things === 1 && !plot)) {
+      options.push({
+        label: 'Clear shelf', hanzi: '清空', price: null, can: true, icon: 'clear',
         note: 'Everything back in the drawer — start the shelf over',
         go: () => clearTerrace(ti),
       });
     }
-    rows($('plot-rows'), options);
+    rows($('plot-rows'), options, undefined, true);
+  }
+
+  // A row per kind of structure in the drawer: tap one, then tap a nook.
+  function placeRows(c) {
+    const out = [];
+    for (const kind of STRUCTURE_KINDS) {
+      const held = kitCount(c, kind);
+      if (held <= 0) continue;
+      const s = STRUCTURES[kind];
+      out.push({
+        label: `Place ${s.name.toLowerCase()}`, hanzi: s.hanzi, price: null, meta: `×${held}`, icon: kind,
+        can: true, note: `${s.note} · goes between two tiles`,
+        go: () => startPlacing(kind),
+      });
+    }
+    return out;
   }
 
   function moveRow(ti, col) {
     return {
-      label: 'Move it', hanzi: '移栽', price: null, can: true, note: 'Keeps everything it has grown',
+      label: 'Move', hanzi: '移栽', price: null, can: true, note: 'Keeps everything it has grown', icon: 'move',
       go: () => startMove(ti, col),
     };
   }
@@ -791,6 +1400,10 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       }
       returnDug(c, dug);
     }
+    for (let k = 0; k < NOOKS; k++) {
+      const kind = takeStructure(c.farm, ti, k, now);
+      if (kind) addKit(c, kind, 1);
+    }
     sfx('plant', { level: 1 });
     save.touch();
     closeSheets();
@@ -801,6 +1414,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
 
   function showShop() {
     const c = save.get();
+    $('to-shop').classList.remove('fresh');
     open = null;
     showSheet('shop');
     buildShop(c);
@@ -837,19 +1451,22 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
         continue;
       }
       const price = priceOfSeed(level);
-      grid.appendChild(fruitCard({
+      const card = fruitCard({
         level, meta: `${price}元`, enabled: canBuy(c.cash, price),
         note: held > 0 ? `×${held} held` : likesOf(level),
         onPick: () => {
-          if (seedLock(c, level) || !spend(c, price)) return;
+          if (seedLock(c, level) || !pay(c, price)) return;
           addSeeds(c, level, 1);
+          fresh.delete(`seed:${level}`);
           sfx('buy');
           save.touch();
           buildShop(c);
           paintCards();
           refresh();
         },
-      }));
+      });
+      if (fresh.has(`seed:${level}`)) card.classList.add('fresh');
+      grid.appendChild(card);
     }
     const hint = $('shop-locked-hint');
     hint.textContent = peeked
@@ -867,33 +1484,61 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       const lock = structureLock(c, kind);
       const held = kitCount(c, kind);
       kit.push({
-        label: s.name, hanzi: s.hanzi, price, can: !lock && canBuy(c.cash, price),
-        note: lock ? `Rank ${rankForStructure(kind)} · ${s.note}` : `${s.note}${held ? ` · ×${held} in the drawer` : ''}`,
+        label: s.name, hanzi: s.hanzi, price, can: !lock && canBuy(c.cash, price), icon: kind,
+        locked: lock ? rankForStructure(kind) : null, fresh: fresh.has(`structure:${kind}`),
+        note: `${s.note}${held ? ` · ×${held} in the drawer` : ''}`,
+        // Bought straight into your hands: the shop closes and every nook it
+        // could stand in lights up. A purchase you then have to go and find
+        // in a drawer is a purchase that did not happen yet.
         go: () => {
-          if (structureLock(c, kind) || !spend(c, price)) return;
+          if (structureLock(c, kind) || !pay(c, price)) return;
           addKit(c, kind, 1);
+          fresh.delete(`structure:${kind}`);
           sfx('buy');
           save.touch();
-          buildShop(c);
-          refresh();
+          startPlacing(kind);
         },
       });
     }
+    const cLock = equipmentLock(c, 'channel');
+    c.farm.terraces.forEach((terrace, ti) => {
+      if (terrace.channel) return;
+      const price = priceOfEquipment('channel');
+      kit.push({
+        label: `Channel — terrace ${ti + 1}`, hanzi: '水渠', price, icon: 'channel',
+        can: !cLock && canBuy(c.cash, price),
+        locked: cLock ? rankForEquipment('channel') : null, fresh: fresh.has('channel:channel'),
+        note: 'Wets the whole shelf · a gate to shut it',
+        go: () => {
+          if (equipmentLock(c, 'channel') || !pay(c, price)) return;
+          installChannel(c.farm, ti, wallNow());
+          fresh.delete('channel:channel');
+          sfx('water');
+          save.touch();
+          closeSheets();
+          showOff(ti, 'Channel 水渠');
+          refresh();
+        },
+      });
+    });
     if (!c.farm.irrigation) {
       const sLock = equipmentLock(c, 'sprinkler');
       c.farm.terraces.forEach((terrace, ti) => {
         if (terrace.sprinkler) return;
         const price = priceOfEquipment('sprinkler');
         kit.push({
-          label: `Sprinkler — terrace ${ti + 1}`, hanzi: '洒水器', price,
+          label: `Sprinkler — terrace ${ti + 1}`, hanzi: '洒水器', price, icon: 'sprinkler',
           can: !sLock && canBuy(c.cash, price),
-          note: sLock ? `Rank ${rankForEquipment('sprinkler')} · Waters it forever` : 'Waters it forever',
+          locked: sLock ? rankForEquipment('sprinkler') : null, fresh: fresh.has('sprinkler:sprinkler'),
+          note: 'Waters it forever',
           go: () => {
-            if (equipmentLock(c, 'sprinkler') || !spend(c, price)) return;
+            if (equipmentLock(c, 'sprinkler') || !pay(c, price)) return;
             installSprinkler(c.farm, ti, wallNow());
-            sfx('buy');
+            fresh.delete('sprinkler:sprinkler');
+            sfx('water');
             save.touch();
-            buildShop(c);
+            closeSheets();
+            showOff(ti, 'Sprinkler 洒水器');
             refresh();
           },
         });
@@ -901,14 +1546,18 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       const price = priceOfEquipment('irrigation');
       const iLock = equipmentLock(c, 'irrigation');
       kit.push({
-        label: 'Stream irrigation', hanzi: '灌溉', price, can: !iLock && canBuy(c.cash, price),
-        note: iLock ? `Rank ${rankForEquipment('irrigation')} · The whole mountain, forever` : 'The whole mountain, forever',
+        label: 'Stream irrigation', hanzi: '灌溉', price, can: !iLock && canBuy(c.cash, price), icon: 'irrigation',
+        locked: iLock ? rankForEquipment('irrigation') : null, fresh: fresh.has('irrigation:irrigation'),
+        note: 'The whole mountain, forever',
         go: () => {
-          if (equipmentLock(c, 'irrigation') || !spend(c, price)) return;
+          if (equipmentLock(c, 'irrigation') || !pay(c, price)) return;
           installIrrigation(c.farm, wallNow());
+          fresh.delete('irrigation:irrigation');
           sfx('terrace-fanfare');
           save.touch();
-          buildShop(c);
+          closeSheets();
+          // every shelf, top to bottom, one after another
+          c.farm.terraces.forEach((_, ti) => sweeps.push({ ti, t0: performance.now() + 200 + ti * 160, ms: 1100 }));
           refresh();
         },
       });
@@ -966,16 +1615,55 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   // ── cards and rows ─────────────────────────────────────────────────────
 
   const CARD_GRIDS = [['shop', 'shop-seeds'], ['plot', 'plot-seeds']];
+  const ART_HOLDERS = [['shop', 'shop-kit'], ['plot', 'plot-rows'], ['plot', 'plot-spot']];
 
   function paintCards() {
     for (const [sheet, grid] of CARD_GRIDS) {
       if ($(sheet).hidden) continue;
       paintCardsIn($(grid));
     }
+    for (const [sheet, id] of ART_HOLDERS) {
+      if ($(sheet).hidden) continue;
+      for (const { el, paint } of art.get(id) || []) paint(el);
+    }
   }
 
-  function rows(holder, list, emptyNote) {
+  // A drawer canvas carries its own size, not just the stylesheet's: a canvas
+  // with no CSS size is 300 × 150 and its picture is painted to match, so a
+  // stale or missing style.css turned every row into a poster.
+  function sized(cv, rem) {
+    cv.style.width = `${rem}rem`;
+    cv.style.height = `${rem}rem`;
+    return cv;
+  }
+
+  // A picture to paint into `el` once its sheet is up.
+  function withArt(holderId, el, paint) {
+    if (!art.has(holderId)) art.set(holderId, []);
+    art.get(holderId).push({ el, paint });
+  }
+
+  function iconPainter(key) {
+    return (el) => withChip(el, (cx, size) => paintKitIcon(cx, key, size));
+  }
+
+  // One row of a drawer: its picture, its name and note, and its price — or,
+  // for something the player cannot have yet, the rank that opens it, and for
+  // something they cannot AFFORD yet, how far along the way they are.
+  //
+  //   icon     a js/kit-art.js key
+  //   locked   the rank it needs, when that is what stands in the way
+  //   fresh    opened by the last rank-up: wears a sparkle
+  //
+  // `tiles` lays the rows out as a grid of picture buttons — the plot sheet's
+  // verbs, which are few and known — instead of a column of full-width rows,
+  // so the sheet fits a phone without scrolling. The note moves into the
+  // button's title there.
+  function rows(holder, list, emptyNote, tiles = false) {
     holder.textContent = '';
+    holder.classList.toggle('tiles', tiles);
+    art.set(holder.id, []);
+    const cash = (save.get() || {}).cash || 0;
     if (!list.length) {
       if (!emptyNote) return;
       const p = document.createElement('p');
@@ -987,12 +1675,28 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     for (const row of list) {
       const el = document.createElement('button');
       el.type = 'button';
-      el.className = row.can ? 'shop-row' : 'shop-row off';
+      const cls = ['shop-row'];
+      if (!row.can) cls.push('off');
+      if (row.locked) cls.push('locked');
+      if (row.fresh && !row.locked) cls.push('fresh');
+      if (!row.icon) cls.push('no-art');
+      el.className = cls.join(' ');
       el.disabled = !row.can;
-      el.innerHTML = '<span class="row-name"></span><span class="row-note"></span><span class="row-price"></span>';
+      const short = row.price != null && !row.can && !row.locked && cash < row.price;
+      el.innerHTML = '<canvas class="row-art" role="img"></canvas><span class="row-name"></span>'
+        + '<span class="row-note"></span><span class="row-price"></span>'
+        + (short ? '<span class="row-meter"><i></i></span>' : '');
       el.querySelector('.row-name').textContent = row.hanzi ? `${row.label} ${row.hanzi}` : row.label;
       el.querySelector('.row-note').textContent = row.note || '';
-      el.querySelector('.row-price').textContent = row.price == null ? (row.meta || '') : `${money(row.price)}元`;
+      el.querySelector('.row-price').textContent = row.locked
+        ? `🔒 Rank ${row.locked}`
+        : row.price == null ? (row.meta || '') : `${money(row.price)}元`;
+      if (short) el.querySelector('.row-meter i').style.width = `${Math.round(Math.min(1, cash / row.price) * 100)}%`;
+      const pic = el.querySelector('.row-art');
+      sized(pic, tiles ? 2.6 : 3);
+      pic.setAttribute('aria-label', row.label);
+      if (tiles && row.note) el.setAttribute('title', row.note);
+      if (row.icon) withArt(holder.id, pic, iconPainter(row.icon));
       el.addEventListener('click', row.go);
       holder.appendChild(el);
     }
@@ -1045,18 +1749,21 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
     }
 
     // the bulk verbs and the move banner, over the canvas
-    let ripe = 0, thirsty = 0;
+    let ripe = 0, thirsty = 0, work = 0;
     if (c.farm) {
       for (const { ti, col, plot } of eachPlot(c.farm)) {
         if (isRipe(plot)) ripe++;
         else if (needsWater(c.farm, ti, col, now)) thirsty++;
       }
+      work = tilesNeedingWork(c.farm).length;
     }
     $('farm-tools').hidden = !live;
     $('harvest-all').hidden = !!moving || ripe < BULK_MIN;
     $('harvest-all').textContent = `Pick all ${ripe} 全收`;
     $('water-all').hidden = !!moving || thirsty < BULK_MIN;
     $('water-all').textContent = `Water all ${thirsty} 浇水`;
+    $('work-all').hidden = !!moving || work < BULK_MIN;
+    $('work-all').textContent = `Work all ${work} 整地`;
     $('move-banner').hidden = !moving;
 
     if (!$('shop').hidden) buildShop(c);
@@ -1079,8 +1786,10 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
       // A soft chime, once, for walking in on something ready to pick.
       if (eachPlot(c.farm).some(({ plot }) => isRipe(plot))) sfx('ripe-chime');
     }
-    resize();
+    // The HUD first — the rank strip showing or not changes how much screen
+    // the canvas gets — and only then measure the canvas for it.
     refresh();
+    resize();
     loop.start();
   }
 
@@ -1163,6 +1872,7 @@ export function makeFarmHost({ canvas, save, getSettings, wallNow, loop, rng, on
   $('almanac-x').addEventListener('click', () => { sfx('menu-click'); closeSheets(); });
   $('harvest-all').addEventListener('click', () => { harvestAll(); });
   $('water-all').addEventListener('click', () => { waterAll(); });
+  $('work-all').addEventListener('click', () => { workAll(); });
   $('move-cancel').addEventListener('click', () => { sfx('menu-click'); endMove(); });
 
   return {

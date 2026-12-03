@@ -237,10 +237,11 @@ export function seedRankOf(level) { return FARM[level - 1].rank; }
 
 // ── things that are not plants ─────────────────────────────────────────────
 //
-// Each takes one tile, is bought into the drawer, and can be placed, moved or
+// None of them takes a planting tile: each stands in a NOOK, the strip between
+// two tiles (js/farm-layout.js). Bought into the drawer, then placed, moved or
 // taken back up as freely as a plant — they are what makes WHERE you put
-// things matter. Their effects reach the tiles either side of them on the same
-// terrace (js/terrain.js), so a beehive between two trees helps both.
+// things matter. Their effects reach the tiles either side of their nook
+// (js/terrain.js), so a beehive between two trees helps both.
 //
 //   pond     the ground beside it is wet, however far from the stream
 //   beehive  plants beside it bear more fruit
@@ -319,6 +320,11 @@ export const TUNING = {
                                // come-back-and-top-it-up treadmill
   sprinklerCost: 1200,         // per terrace: that terrace is watered forever
   sprinklerRank: 4,
+  // The channel: a runnel off the stream along one shelf. Not a watering — it
+  // changes the SOIL, a step wetter while its gate is open (js/terrain.js), so
+  // the far end of a shelf can grow what likes the bank.
+  channelCost: 700,
+  channelRank: 3,
   irrigationCost: 50000,       // whole farm, forever — the "made it" purchase
   irrigationRank: 9,
   // Fertilizer halves what is left of a stage, and is priced off the crop it is
@@ -335,6 +341,12 @@ export const TUNING = {
   beeYieldBonus: 0.25,         // …and so does a plant beside a beehive
   compostSpeed: 0.2,           // growth beside compost
   varietySpeed: 0.05,          // per DIFFERENT neighbouring crop, at most two
+  // ── stones (js/farm.js §stones) ────────────────────────────────────────
+  // Stones work up through BARE tilled ground — never under a plant — and are
+  // one tap to pick off. A find, not a chore list: a planted farm grows none.
+  rockWindowMs: 4 * HOUR,      // each tile gets one chance per window …
+  rockChance: 0.12,            // … at this
+  rockCatchUp: 6,              // and a long absence counts at most this many windows
 };
 
 export const MAX_TERRACES = TUNING.terraceCosts.length;

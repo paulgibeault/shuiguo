@@ -20,14 +20,26 @@ export const LAYOUT = {
   bandH: 112,           // ground line to ground line, one terrace to the next (on average)
   wallH: 22,            // the stone retaining wall under each shelf
   soilH: 10,            // the lip of turned earth along the shelf
+  // How far back from the wall's edge the beds stand. A bed right on the
+  // ground line sits ON the wall — its front face over the top course of
+  // stones — so the row is set back into the shelf, with a strip of earth and
+  // the grassy lip between it and the drop. The shelf's earth is this much
+  // deeper to carry it (SHELF_H).
+  setback: 10,
   // Nominal shelf extent — the envelope every shelf fits inside. No shelf is
   // actually cut to it: each one starts where the stream's bank happens to be
   // at its height and runs out into the hillside at its own length
   // (terraceGeom), so the mountain does not read as ten copies of one strip.
   left: 40,
   right: 356,
-  tileW: 42,            // every tile the same width, so a thumb always fits …
-  tileGap: 4,           // … and the ROW of them drifts a little shelf to shelf
+  tileW: 36,            // every tile the same width, so a thumb always fits …
+  // … and between each two of them a NOOK: a strip of shelf too narrow to
+  // plant, wide enough for a beehive, a compost bin or a little pool. Things
+  // that are not plants stand in the nooks, so they never cost a planting
+  // tile, and they help the plants on either side of them.
+  tileGap: 12,
+  nookW: 26,            // how wide a nook's occupant may be drawn — it leans in behind its neighbours
+  nookTap: 7,           // a tap this close to an occupied nook's middle is for what stands in it
   shelfPad: 6,          // shelf earth either side of the row, at the least
   // The hill's own shape (see groundYAt): a valley that carries the stream,
   // and a spur of ridge to its right.
@@ -47,6 +59,10 @@ export const LAYOUT = {
   signW: 96, signH: 54,
   markerW: 58, markerH: 16, markerInset: 8,
 };
+
+// The depth of a shelf's earth, front edge to back: the bed's own strip plus
+// the setback in front of it. What stands behind the shelf stands behind this.
+export const SHELF_H = LAYOUT.soilH + LAYOUT.setback;
 
 export function worldHeight() {
   return LAYOUT.skyH + (MAX_TERRACES - 1) * LAYOUT.bandH + LAYOUT.footH;
@@ -221,15 +237,42 @@ export function terraceGeom(i) {
 
 export function tileW() { return LAYOUT.tileW; }
 
-// One tile of ground: { x, cx, w, groundY } — x is its left edge, and groundY
-// is where the shelf's real ground line passes under its middle.
+// ── the nooks ──────────────────────────────────────────────────────────────
+//
+// Nook k lies between tile k and tile k+1 of the same terrace, so a terrace of
+// N tiles has N−1 of them — less the one the stream runs through, if the row
+// parts around the water there. A nook that would sit in the stream does not
+// exist.
+export const NOOKS = LAYOUT.cols - 1;
+
+export function nookExists(ti, k) {
+  if (!Number.isInteger(k) || k < 0 || k >= NOOKS) return false;
+  const near = rowOf(ti).near;
+  return !(near > 0 && k === near - 1);
+}
+
+// Where nook k of terrace ti is: { cx, groundY } — the middle of the strip
+// between its two tiles, on the shelf's real ground line.
+export function nookGeom(ti, k) {
+  const a = tileGeom(ti, k);
+  const b = tileGeom(ti, k + 1);
+  const cx = (a.x + a.w + b.x) / 2;
+  const groundY = groundYAt(ti, cx);
+  return { cx, w: b.x - (a.x + a.w), groundY, baseY: groundY - LAYOUT.setback };
+}
+
+// One tile of ground: { x, cx, w, groundY, baseY } — x is its left edge,
+// groundY is where the shelf's real ground line (the top of the wall) passes
+// under its middle, and baseY is where the bed on it stands: set back from
+// the wall's edge by LAYOUT.setback.
 export function tileGeom(ti, col) {
   const w = LAYOUT.tileW;
   const row = rowOf(ti);
   const x = col < row.near
     ? row.nearX + col * (w + LAYOUT.tileGap)
     : row.farX + (col - row.near) * (w + LAYOUT.tileGap);
-  return { x, cx: x + w / 2, w, groundY: groundYAt(ti, x + w / 2) };
+  const groundY = groundYAt(ti, x + w / 2);
+  return { x, cx: x + w / 2, w, groundY, baseY: groundY - LAYOUT.setback };
 }
 
 // Where a thing `span` tiles wide standing at `col` sits, and how tall it may
@@ -240,11 +283,13 @@ export function plotGeom(ti, col, span = 1) {
   const last = tileGeom(ti, col + span - 1);
   const w = last.x + last.w - first.x;
   const cx = first.x + w / 2;
+  const groundY = groundYAt(ti, cx);
   return {
     x: first.x,
     cx,
     w,
-    groundY: groundYAt(ti, cx),
+    groundY,
+    baseY: groundY - LAYOUT.setback,
     h: span > 1 ? LAYOUT.treeH : LAYOUT.plantH,
   };
 }
@@ -269,13 +314,36 @@ export function tileAtPoint(x, y, terraceCount) {
   return null;
 }
 
+// Which nook a tap at world (x, y) is meant for, among the first
+// `terraceCount` terraces: the nearest one on the shelf the tap landed on, if
+// its middle is within `slack` world units. Placing something is the generous
+// case (a wide slack, since only nooks are targets then); tapping a beehive
+// that is already standing is the tight one, so the plants beside it keep
+// their own taps.
+export function nookAtPoint(x, y, terraceCount, slack) {
+  const { bandH, wallH } = LAYOUT;
+  for (let ti = 0; ti < Math.min(terraceCount, MAX_TERRACES); ti++) {
+    const g = groundYAt(ti, x);
+    const above = ti + 1 < MAX_TERRACES ? groundYAt(ti + 1, x) : g - bandH;
+    if (y > g + wallH || y <= above + wallH) continue;
+    let best = null;
+    for (let k = 0; k < NOOKS; k++) {
+      if (!nookExists(ti, k)) continue;
+      const d = Math.abs(nookGeom(ti, k).cx - x);
+      if (d <= slack && (!best || d < best.d)) best = { ti, k, d };
+    }
+    return best ? { ti: best.ti, k: best.k } : null;
+  }
+  return null;
+}
+
 // The 出售 sign over terrace i, upright — the box a tap is tested against.
 export function forSaleBox(i) {
   const t = terraceGeom(i);
   const cx = t.left + t.width / 2;
   return {
     x: cx - LAYOUT.signW / 2,
-    y: groundYAt(i, cx) - LAYOUT.signH - LAYOUT.soilH - 14,
+    y: groundYAt(i, cx) - LAYOUT.signH - SHELF_H - 14,
     w: LAYOUT.signW,
     h: LAYOUT.signH,
   };
@@ -287,7 +355,7 @@ export function terracePriceBox(i) {
   const x = Math.min(t.right, LAYOUT.width) - LAYOUT.markerW - LAYOUT.markerInset;
   return {
     x,
-    y: groundYAt(i, x + LAYOUT.markerW / 2) - LAYOUT.markerH - LAYOUT.soilH - 4,
+    y: groundYAt(i, x + LAYOUT.markerW / 2) - LAYOUT.markerH - SHELF_H - 4,
     w: LAYOUT.markerW,
     h: LAYOUT.markerH,
   };

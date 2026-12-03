@@ -322,6 +322,7 @@ export function couldUseAHand(c, wallNow) {
 function rankEvidencedBy(farm) {
   let r = rankForTerrace(farm.terraces.length - 1);
   if (farm.terraces.some((t) => t.sprinkler)) r = Math.max(r, rankForEquipment('sprinkler'));
+  if (farm.terraces.some((t) => t.channel)) r = Math.max(r, rankForEquipment('channel'));
   if (farm.irrigation) r = Math.max(r, rankForEquipment('irrigation'));
   return r;
 }
@@ -370,6 +371,12 @@ export function restore(save) {
       const n = save.kit[kind];
       if (Number.isInteger(n) && n > 0 && n < 1000) c.kit[kind] = n;
     }
+  }
+  // An older farm's structures that found no nook to move into come back to
+  // the drawer rather than vanishing (js/farm.js §upgradeV2).
+  if (c.farm && c.farm.displaced) {
+    for (const kind of c.farm.displaced) addKit(c, kind, 1);
+    delete c.farm.displaced;
   }
   c.xp = Number.isInteger(save.xp) && save.xp >= 0 ? save.xp : 0;
   // A save from before ranks existed — or one that claims less than its own

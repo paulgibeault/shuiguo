@@ -76,6 +76,21 @@ These came out of the design conversation and are settled:
    Saves migrate: farm v1 → v2 keeps every plant in left-to-right order, and
    a v1 campaign is ranked up to whatever its farm already proves.
 
+   *Revised again (nooks and made ground).* Ponds, beehives and compost cost
+   a planting tile, on a mountain that already felt short of them. They now
+   stand in NOOKS, the strips between two tiles (`js/farm-layout.js`), and act
+   on the tiles either side of their nook; a two-tile plant will not stand
+   over an occupied nook. A bought shelf arrives WILD, and each tile is
+   cleared, conditioned and tilled (one tap a step, or "Work all") before it
+   takes seed. Stones work up through BARE tilled ground over time — never
+   under a plant, capped across a long absence, deterministic per tile and
+   window — and come off in one tap: a find, not a scold. A per-terrace
+   CHANNEL (水渠) lifts the whole shelf's soil one step wetter while its gate is
+   open, so the far end of a shelf can grow what likes the bank, and can be
+   shut again for crops that like it dry. Saves migrate: farm v2 → v3 seats
+   each tile-standing structure in the nearest free nook on its shelf (any with
+   nowhere to go return to the drawer), and every v2 tile comes across tilled.
+
 And the design pillars the decisions rest on:
 
 - **Entertainment, not engagement.** No retention mechanics. Nothing rots,

@@ -37,7 +37,7 @@ function stubCtx() {
       const was = stack.pop();
       if (was) STATE.forEach((k, i) => { api[k] = was[i]; });
     },
-    translate() {}, rotate() {}, scale() {}, clip() {},
+    translate() {}, rotate() {}, scale() {}, transform() {}, clip() {},
     beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
     quadraticCurveTo() {}, bezierCurveTo() {}, arc() {}, ellipse() {}, rect() {},
     fillRect() { calls.push('fill'); }, strokeRect() { calls.push('stroke'); },
@@ -55,7 +55,7 @@ function stubCtx() {
 function tracingCtx() {
   const ctx = stubCtx();
   const trace = [];
-  for (const k of ['translate', 'rotate', 'scale', 'moveTo', 'lineTo', 'quadraticCurveTo',
+  for (const k of ['translate', 'rotate', 'scale', 'transform', 'moveTo', 'lineTo', 'quadraticCurveTo',
     'bezierCurveTo', 'arc', 'ellipse', 'rect']) {
     ctx[k] = (...a) => { trace.push(k, ...a.map((v) => Math.round(v * 1000) / 1000)); };
   }
@@ -367,7 +367,7 @@ test('the fit badge shows every grade, more stars and a warmer colour the better
 // screen-reading player loses the only cue that a crop is ready, or how a
 // motion-sensitive player is left with a dot sitting on a hillside.
 
-test('a plant sways and a ripe one bobs, and both hold perfectly still on request', () => {
+test('a plant sways and its ripe fruit swings, and both hold perfectly still on request', () => {
   for (const desc of everyPlantState()) {
     const h = hOf(desc);
     const a = tracingCtx(); paintPlant(a, desc, h, { tMs: 0, motion: 0, seed: 5 });
@@ -385,6 +385,51 @@ test('a plant sways and a ripe one bobs, and both hold perfectly still on reques
   const m2 = tracingCtx(); paintPlant(m2, ripe, 70, { tMs: 1300, motion: 1, seed: 5 });
   assert.notDeepEqual(m1.trace, m2.trace, 'nothing sways with motion on');
   assert.equal(m2.depth, 0, 'the sway leaked a save()');
+});
+
+// A context that keeps the real transform, so the question "did the foot of
+// the trunk move?" can be asked in the coordinates the player sees.
+function matrixCtx() {
+  const ctx = stubCtx();
+  let m = [1, 0, 0, 1, 0, 0];
+  const stack = [];
+  const pts = [];
+  const mul = (a, b) => [
+    a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
+  ];
+  const save = ctx.save, restore = ctx.restore;
+  ctx.save = () => { stack.push(m); save(); };
+  ctx.restore = () => { m = stack.pop() || m; restore(); };
+  ctx.translate = (x, y) => { m = mul(m, [1, 0, 0, 1, x, y]); };
+  ctx.scale = (x, y) => { m = mul(m, [x, 0, 0, y, 0, 0]); };
+  ctx.rotate = (a) => { m = mul(m, [Math.cos(a), Math.sin(a), -Math.sin(a), Math.cos(a), 0, 0]); };
+  ctx.transform = (a, b, c, d, e, f) => { m = mul(m, [a, b, c, d, e, f]); };
+  const at = (x, y) => pts.push([m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+  ctx.moveTo = at; ctx.lineTo = at;
+  ctx.quadraticCurveTo = (cx, cy, x, y) => at(x, y);
+  ctx.bezierCurveTo = (a, b, c, d, x, y) => at(x, y);
+  ctx.rect = (x, y, w, h) => { at(x, y + h); at(x + w, y + h); };
+  ctx.pts = pts;
+  return ctx;
+}
+
+test('a plant is rooted: nothing at the soil line moves, whatever the breeze is doing', () => {
+  for (const desc of everyPlantState()) {
+    const h = hOf(desc);
+    const ground = (t) => {
+      const ctx = matrixCtx();
+      paintPlant(ctx, desc, h, { tMs: t, motion: 1, seed: 5 });
+      // the foot: where the stalk or trunk meets the soil, not a berry that
+      // happens to hang low enough to brush it
+      return ctx.pts.filter(([x, y]) => Math.abs(y) < 0.75 && Math.abs(x) < 10).map(([x, y]) => `${x.toFixed(3)},${y.toFixed(3)}`).sort();
+    };
+    const a = ground(0);
+    for (const t of [700, 1300, 2600, 4100]) {
+      assert.deepEqual(ground(t), a, `level ${desc.level} (${desc.kind}, ${stageOf(desc)}) moved at its foot`);
+    }
+  }
 });
 
 test('every plot gets the same picture from the same seed, and a seed is optional', () => {

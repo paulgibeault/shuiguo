@@ -12,19 +12,27 @@
 //   moisture  the stream crosses every shelf, so the tiles beside it are wet
 //             and the ones furthest from it are dry
 //
-// and three are made by what stands NEXT to it, on the same shelf:
+// one is bought for the whole shelf:
 //
-//   pond      wets the ground either side of it, wherever it is dug
+//   channel   a runnel off the stream along the back of the shelf: with its
+//             gate open, every tile on the shelf is a step wetter (dry → damp,
+//             damp → wet). Closed, the shelf is as the mountain made it — so
+//             a channel never ruins a row of dry-loving peaches
+//
+// and three are made by what stands in the NOOKS — the strips between tiles
+// (js/farm-layout.js) — and act on the tiles either side of the nook:
+//
+//   pond      wets the ground either side of it
 //   beehive   the plants either side bear more fruit
 //   compost   the plants either side grow faster
 //
-// plus a small bonus for VARIETY — a different crop either side grows a little
-// faster than a row of the same thing. Every effect is a kindness: the worst
+// plus a small bonus for VARIETY — a different crop on the next tile either
+// side grows a little faster than a row of the same thing. Every effect is a kindness: the worst
 // spot on the mountain grows a crop slower, never fails it. Nothing here can
 // stop a plant from ripening.
 
 import { MAX_TERRACES, TUNING, farmOf, yieldOf, isStructure } from './constants.js';
-import { streamCrossing, tileGeom } from './farm-layout.js';
+import { streamCrossing, tileGeom, NOOKS } from './farm-layout.js';
 
 export const ALTITUDES = ['low', 'mid', 'high'];
 export const MOISTURES = ['dry', 'damp', 'wet'];
@@ -70,9 +78,10 @@ export function baseMoistureOf(ti, col) {
 
 function covers(p, col) { return col >= p.col && col < p.col + p.span; }
 
-// Everything standing on the tiles immediately either side of [col, col+span),
-// on the same terrace. `ignore` is a plot to pretend is not there — the one
-// being moved, when the question is "what would it be like over THERE".
+// Every plant standing on the tiles immediately either side of
+// [col, col+span), on the same terrace. `ignore` is a plot to pretend is not
+// there — the one being moved, when the question is "what would it be like
+// over THERE".
 export function neighboursOf(terrace, col, span, ignore) {
   const out = [];
   for (const p of terrace.plots) {
@@ -82,22 +91,35 @@ export function neighboursOf(terrace, col, span, ignore) {
   return out;
 }
 
-// A tile's soil once ponds are counted. A pond wets the tiles either side of
-// it; the pond's own tile is water, not soil, and nothing grows there.
-export function moistureAt(terrace, ti, col, ignore) {
-  for (const p of terrace.plots) {
-    if (p === ignore || p.kind !== 'pond') continue;
-    if (col === p.col - 1 || col === p.col + p.span) return 'wet';
+// What stands in the nooks at the two ends of [col, col+span): the nook on its
+// left (k = col−1) and the one on its right (k = col+span−1). A plant never
+// has an occupied nook inside it (js/farm.js will not plant over one).
+export function nooksBeside(terrace, col, span) {
+  const out = [];
+  const nooks = terrace.nooks || [];
+  for (const k of [col - 1, col + span - 1]) {
+    if (k >= 0 && k < NOOKS && nooks[k]) out.push(nooks[k]);
   }
-  return baseMoistureOf(ti, col);
+  return out;
+}
+
+// A tile's soil once the channel and the ponds are counted. A pond in the nook
+// either side wets it outright; an open channel lifts the mountain's own
+// moisture a step.
+export function moistureAt(terrace, ti, col) {
+  const nooks = terrace.nooks || [];
+  if (nooks[col - 1] === 'pond' || nooks[col] === 'pond') return 'wet';
+  const base = baseMoistureOf(ti, col);
+  if (!(terrace.channel && terrace.channelOpen)) return base;
+  return MOISTURES[Math.min(MOISTURES.length - 1, MOISTURES.indexOf(base) + 1)];
 }
 
 // The soil a plant `span` wide drinks from: the wettest of its tiles. Roots go
 // where the water is, and it keeps the rule to one sentence.
-export function moistureFor(terrace, ti, col, span, ignore) {
+export function moistureFor(terrace, ti, col, span) {
   let best = 0;
   for (let c = col; c < col + span; c++) {
-    best = Math.max(best, MOISTURES.indexOf(moistureAt(terrace, ti, c, ignore)));
+    best = Math.max(best, MOISTURES.indexOf(moistureAt(terrace, ti, c)));
   }
   return MOISTURES[best];
 }
@@ -127,12 +149,13 @@ export function fitOf(farm, ti, col, level, ignore) {
   const row = farmOf(level);
   const span = row.span;
   const altitude = altitudeOf(ti);
-  const moisture = moistureFor(terrace, ti, col, span, ignore);
+  const moisture = moistureFor(terrace, ti, col, span);
   const grade = match(row.alt, altitude, ALTITUDES) + match(row.water, moisture, MOISTURES);
 
   const near = neighboursOf(terrace, col, span, ignore);
-  const bees = near.some((p) => p.kind === 'beehive');
-  const compost = near.some((p) => p.kind === 'compost');
+  const kit = nooksBeside(terrace, col, span);
+  const bees = kit.includes('beehive');
+  const compost = kit.includes('compost');
   const others = new Set();
   for (const p of near) if (!isStructure(p.kind) && p.level && p.level !== level) others.add(p.level);
   const variety = Math.min(2, others.size);
